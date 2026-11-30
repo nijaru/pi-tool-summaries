@@ -1,0 +1,46 @@
+{
+  "name": "@nijaru/pi-tool-summaries",
+  "version": "0.0.1",
+  "description": "One-line summaries for tool activity in Pi's transcript.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Nick Russo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nijaru/pi-tool-summaries.git"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-extension",
+    "transcript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "check": "bun run test && bun run typecheck"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
+    "@types/node": "^26.0.0",
+    "typescript": "7.0.2"
+  }
+}

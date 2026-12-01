@@ -306,8 +306,11 @@ test("summary is default, and opt-in tree adds only useful details", async () =>
 	const hooks = {};
 	let command, widget;
 	const notices = [];
-	const ctx = { hasUI: true, ui: {
-		setWidget(_name, factory) { widget = factory(tui, theme); },
+	const ctx = { mode: "tui", hasUI: true, ui: {
+		setWidget(_name, factory) {
+			widget?.dispose?.();
+			widget = factory?.(tui, theme);
+		},
 		getToolsExpanded() { return false; },
 		notify(message) { notices.push(message); },
 	} };
@@ -336,8 +339,21 @@ test("summary is default, and opt-in tree adds only useful details", async () =>
 	assert.equal(chat.render(80).length, 3);
 	await hooks.message_start({ message: { role: "user" } }, ctx);
 	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts… · 2 reads"]);
-	widget.dispose();
+	await hooks.session_shutdown({}, ctx);
+	assert.equal(widget, undefined);
 	assert.equal(Object.hasOwn(chat, "render"), false);
+});
+
+test("leaves an already customized transcript alone", () => {
+	const chat = new Container();
+	const document = new Container();
+	for (const child of [new Container(), new Container(), chat]) document.addChild(child);
+	const render = chat.render = () => ["original"];
+	const mouse = chat.handleMouse = () => ({ handled: true });
+	const dispose = attachToolSummaries({ children: [document] }, theme, () => ({ view: "summary", expanded: false }));
+	assert.equal(dispose, undefined);
+	assert.equal(chat.render, render);
+	assert.equal(chat.handleMouse, mouse);
 });
 
 test("fails open on an unfamiliar layout and only attaches from the UI hook", async () => {
@@ -346,8 +362,9 @@ test("fails open on an unfamiliar layout and only attaches from the UI hook", as
 	extension({ registerCommand() {}, on(event, handler) { hooks[event] = handler; } });
 	let installed = false;
 	const ui = { setWidget(_key, setup, options) { installed = true; assert.equal(options.placement, "belowEditor"); assert.equal(typeof setup, "function"); } };
-	await hooks.session_start({}, { hasUI: false, ui });
+	await hooks.session_start({}, { mode: "print", hasUI: false, ui });
+	await hooks.session_start({}, { mode: "rpc", hasUI: true, ui });
 	assert.ok(!installed);
-	await hooks.session_start({}, { hasUI: true, ui });
+	await hooks.session_start({}, { mode: "tui", hasUI: true, ui });
 	assert.ok(installed);
 });

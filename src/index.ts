@@ -31,7 +31,7 @@ export default function (pi: ExtensionAPI): void {
 		},
 	});
 	pi.on("session_start", (_event, ctx) => {
-		if (!ctx.hasUI) return;
+		if (ctx.mode !== "tui") return;
 		// Below the editor: an empty widget here adds no padding to the dock.
 		ctx.ui.setWidget(WIDGET, (tui, theme) => {
 			const dispose = attachToolSummaries(tui, theme, () => ({ view, expanded: ctx.ui.getToolsExpanded(), latestCallId }));
@@ -47,6 +47,9 @@ export default function (pi: ExtensionAPI): void {
 				},
 			};
 		}, { placement: "belowEditor" });
+	});
+	pi.on("session_shutdown", (_event, ctx) => {
+		if (ctx.mode === "tui") ctx.ui.setWidget(WIDGET, undefined);
 	});
 	pi.on("tool_execution_start", (event) => {
 		if (!redraw || event.parentToolCallId) return;

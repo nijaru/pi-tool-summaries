@@ -72,12 +72,13 @@ function nestedArgs(preview: unknown): unknown {
 	try {
 		return JSON.parse(preview);
 	} catch {
-		// Pi truncates previews; recover a complete leading path, not the edit payload.
-		const path = /^\s*\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")\s*[,}]/s.exec(preview)?.[1];
-		if (path) {
-			try { return { path: JSON.parse(path) }; } catch { /* invalid preview */ }
-		}
-		return undefined;
+		// Pi caps these previews. Recover only a complete top-level path, never
+		// a partial filename or a path-looking string inside the edit payload.
+		const string = '"(?:[^"\\\\]|\\\\.)*"';
+		const scalar = `(?:${string}|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null)`;
+		const path = new RegExp(`^\\s*\\{(?:\\s*${string}\\s*:\\s*${scalar}\\s*,)*?\\s*"path"\\s*:\\s*(${string})\\s*(?=[,}]|\\.\\.\\.$)`, "s").exec(preview)?.[1];
+		if (!path) return undefined;
+		try { return { path: JSON.parse(path) }; } catch { return undefined; }
 	}
 }
 
@@ -138,7 +139,7 @@ export function describeAction(action: Action): { text: string; tone: Tone; note
 		};
 	}
 	const running = status === "running";
-	const label = target && kind === "command" ? (running ? "Running" : "Ran") : running ? RUNNING[kind] : verb;
+	const label = target && kind === "command" ? (running ? "Running" : "Ran") : running ? RUNNING[kind] : kind === "read" && !target ? "Read a file" : verb;
 	return {
 		text: `${label}${target ? ` ${target}` : ""}${running ? "…" : ""}`,
 		tone: running ? "warning" : "muted",
@@ -195,8 +196,10 @@ export function summarize(actions: Action[]): Summary {
 	if (cancelled) notes.push(`${cancelled} cancelled`);
 	if (warnings) notes.push(countLabel(warnings, "warning"));
 	if (running) {
-		if (leadFailure) parts.push("Working…");
-		else parts.unshift("Working…");
+		const pending = actions.find((action) => action.status === "running" && action.target);
+		const progress = pending ? describeAction(pending).text : "Working…";
+		if (leadFailure) parts.push(progress);
+		else parts.unshift(progress);
 	}
 	return {
 		text: parts.slice(0, 3).join(" · "),

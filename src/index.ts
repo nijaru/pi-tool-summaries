@@ -5,8 +5,8 @@ import { attachToolSummaries, type SummaryView } from "./transcript.ts";
 const WIDGET = "tool-summaries";
 
 export default function (pi: ExtensionAPI): void {
-	let view: SummaryView = "tree";
-	let lastEnabled: Exclude<SummaryView, "off"> = "tree";
+	let view: SummaryView = "summary";
+	let lastEnabled: Exclude<SummaryView, "off"> = "summary";
 	let latestCallId: string | undefined;
 	let redraw: (() => void) | undefined;
 	const setLatestCall = (id: string | undefined) => {

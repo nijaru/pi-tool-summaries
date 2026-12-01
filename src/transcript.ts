@@ -25,17 +25,30 @@ export interface TranscriptView {
 
 const AUTO_ROWS = 4;
 
-function branchLines(actions: Action[], width: number, pad: number, theme: Theme, limit?: number): string[] {
+function usefulBranches(actions: Action[], summary: Summary): ReturnType<typeof describeAction>[] {
+	const seen = new Set<string>();
+	const headline = ` · ${summary.text} · `;
+	const visible = actions.filter((action) => !action.groupOnly);
+	return visible.flatMap((action) => {
+		if (!action.target && action.results === undefined) return [];
+		if (visible.length === 1 && action.status === "error") return [];
+		const detail = describeAction(action);
+		const line = detail.note ? `${detail.text} · ${detail.note}` : detail.text;
+		if (seen.has(line) || headline.includes(` · ${line} · `)) return [];
+		seen.add(line);
+		return [detail];
+	});
+}
+
+function branchLines(children: ReturnType<typeof describeAction>[], width: number, pad: number, theme: Theme, limit?: number): string[] {
 	if (width <= 0) return [];
-	const children = actions.filter((action) => !action.groupOnly);
 	const hidden = limit !== undefined && children.length > limit ? children.length - (limit - 1) : 0;
 	const shown = children.slice(hidden);
 	const lines: string[] = [];
 	const indent = width > 5 ? " ".repeat(pad + 1) : "";
 	if (hidden > 0) lines.push(truncateToWidth(`${indent}├ ${theme.fg("muted", `${hidden} earlier ${hidden === 1 ? "action" : "actions"}`)}`, width));
-	for (const [i, action] of shown.entries()) {
+	for (const [i, { text, tone, note }] of shown.entries()) {
 		const prefix = `${indent}${i === shown.length - 1 ? "└" : "├"} `;
-		const { text, tone, note } = describeAction(action);
 		lines.push(renderSummary({ text, color: tone === "error" && note ? "muted" : tone, note: note ?? "", noteColor: tone }, prefix, width, theme));
 	}
 	return lines;
@@ -50,7 +63,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 	const projection = new Container();
 	const activityGap = new Spacer(1);
 	let useProjection = false;
-	type Group = { override?: boolean; open: boolean; automatic: boolean; pad: number; actions: Action[]; summary: Summary; button: MouseRegion };
+	type Group = { override?: boolean; open: boolean; automatic: boolean; pad: number; branches: ReturnType<typeof describeAction>[]; summary: Summary; button: MouseRegion };
 	const groups = new WeakMap<Component, Group>();
 	const questions = new WeakMap<Component, { result: ToolRow["result"]; partial: boolean; card: Component | undefined }>();
 	const render: Container["render"] = (width) => {
@@ -77,18 +90,18 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 						open: false,
 						automatic: false,
 						pad: first.pad,
-						actions: [],
+						branches: [],
 						summary,
 						button: new MouseRegion({
 							render: (w) => {
 								if (w <= 0) return [];
 								const prefix = `${w > 1 && state.pad ? " " : ""}${state.open ? "▾" : "▸"} `;
 								const header = renderSummary(state.summary, prefix, w, theme);
-								return state.open ? [header, ...branchLines(state.actions, w, state.pad, theme, state.automatic ? AUTO_ROWS : undefined)] : [header];
+								return state.open ? [header, ...branchLines(state.branches, w, state.pad, theme, state.automatic ? AUTO_ROWS : undefined)] : [header];
 							},
 							invalidate() {},
 						}, (event) => {
-							if (tui.mode !== "fullscreen" || event.y !== 0 || event.type !== "click" || event.button !== "left") return;
+							if (!state.branches.length || tui.mode !== "fullscreen" || event.y !== 0 || event.type !== "click" || event.button !== "left") return;
 							state.override = !state.open;
 							tui.requestRender();
 							return { handled: true };
@@ -97,9 +110,9 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 					groups.set(first.child, group = state);
 				}
 				group.automatic = latest && view === "tree" && (tui.mode !== "fullscreen" || group.override === undefined);
-				group.open = group.automatic || tui.mode === "fullscreen" && group.override === true;
+				group.branches = group.automatic || tui.mode === "fullscreen" ? usefulBranches(actions, summary) : [];
+				group.open = group.branches.length > 0 && (group.automatic || tui.mode === "fullscreen" && group.override === true);
 				group.pad = first.pad;
-				group.actions = group.open ? actions : [];
 				group.summary = summary;
 				if (needsActivityGap(projected, width)) projected.push(activityGap);
 				projected.push(group.button);

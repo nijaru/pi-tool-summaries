@@ -147,7 +147,7 @@ test("prompt-card padding does not replace the unpainted activity gap", () => {
 		const lines = chat.render(80);
 		const promptLines = prompt.render(80);
 		assert.deepEqual(lines.slice(0, promptLines.length), promptLines);
-		assert.deepEqual(lines.slice(promptLines.length), ["", " ▸ Working…"]);
+		assert.deepEqual(lines.slice(promptLines.length), ["", " ▸ Reading one…"]);
 	}
 });
 
@@ -210,19 +210,20 @@ test("legacy TPS cards neither interrupt activity nor reappear on expansion", ()
 test("a fullscreen click opens only its own group and can close it again", () => {
 	const { chat, tool, redraws } = fixture("fullscreen");
 	tool("read", { path: "first" });
+	tool("read", { path: "also-first" });
 	chat.addChild(new Text("Boundary", 0, 0));
 	tool("read", { path: "second" });
 	const clickFirst = () => chat.handleMouse({ type: "click", button: "left", x: 0, y: 0, screenX: 0, screenY: 0, width: 80, height: chat.render(80).length });
 	assert.ok(clickFirst()?.handled);
 	const lines = plain(chat.render(80));
-	assert.equal(lines[0], "▾ Read first");
+	assert.equal(lines[0], "▾ 2 reads");
 	assert.equal(lines.at(-1), "▸ Read second");
-	assert.equal(lines[1], " └ Read first");
+	assert.deepEqual(lines.slice(1, 3), [" ├ Read first", " └ Read also-first"]);
 	assert.ok(!lines.some((line) => line.includes("Native preview")));
 	const clickChild = chat.handleMouse({ type: "click", button: "left", x: 2, y: 1, screenX: 2, screenY: 1, width: 80, height: lines.length });
 	assert.ok(!clickChild?.handled);
 	assert.ok(clickFirst()?.handled);
-	assert.deepEqual(plain(chat.render(80)), ["▸ Read first", "Boundary", "", "▸ Read second"]);
+	assert.deepEqual(plain(chat.render(80)), ["▸ 2 reads", "Boundary", "", "▸ Read second"]);
 	assert.equal(redraws(), 2);
 });
 
@@ -237,13 +238,13 @@ test("regular mode keeps the latest batch open through notices and prose, then m
 		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts","oldText":"payload"}' },
 		{ name: "bash", status: "running", args: '{"command":"bun test"}' },
 	] } }, true);
-	assert.deepEqual(plain(chat.render(120)).slice(-4), ["▾ Working… · Edited src/worker.ts", " ├ Read src/worker.ts", " ├ Edited src/worker.ts", " └ Running bun test…"]);
+	assert.deepEqual(plain(chat.render(120)).slice(-2), ["▾ Running bun test… · Edited src/worker.ts", " └ Read src/worker.ts"]);
 	assert.equal(plain(chat.render(120))[0], "▸ Read history.ts");
 	code.updateResult({ content: resultText("raw output"), details: { calls: [
 		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts"}' },
 		{ name: "bash", status: "ok", args: '{"command":"bun test"}' },
 	] } });
-	assert.deepEqual(plain(chat.render(120)).slice(-3), ["▾ Edited src/worker.ts · Tests passed", " ├ Edited src/worker.ts", " └ Ran bun test · passed"]);
+	assert.deepEqual(plain(chat.render(120)).slice(-2), ["▾ Edited src/worker.ts · Tests passed", " └ Ran bun test · passed"]);
 	chat.addChild(new Text("Provider notice", 0, 0));
 	chat.addChild(assistant([{ type: "text", text: "All done." }], true, "stop"));
 	assert.ok(plain(chat.render(120)).includes(" └ Ran bun test · passed"));
@@ -251,7 +252,28 @@ test("regular mode keeps the latest batch open through notices and prose, then m
 	latest("next");
 	const lines = plain(chat.render(120));
 	assert.ok(lines.includes("▸ Edited src/worker.ts · Tests passed"));
-	assert.deepEqual(lines.slice(-2), ["▾ Working…", " └ Reading next.ts…"]);
+	assert.equal(lines.at(-1), "▸ Reading next.ts…");
+});
+
+test("a single read recovers a complete path from bounded args without inventing a filename", () => {
+	const { chat, tool, latest } = fixture("regular", "tree");
+	const code = tool("codemode", { code: "secret" }, { calls: [
+		{ name: "read", status: "ok", args: '{"offset":20,"path":"src/actual.ts"...' },
+	] });
+	latest("codemode");
+	assert.deepEqual(plain(chat.render(80)), ["▸ Read src/actual.ts"]);
+	for (const args of ['{"path":"/truncated/fi...', '{"content":"\\"path\\":\\"bogus.ts\\"...', '{"other":{"path":"nested.ts"},...']) {
+		code.updateResult({ content: resultText("raw"), details: { calls: [{ name: "read", status: "ok", args }] } });
+		assert.deepEqual(plain(chat.render(80)), ["▸ Read a file"]);
+	}
+});
+
+test("a batch of generic commands never opens a tree", () => {
+	const { chat, tool, latest } = fixture("regular", "tree");
+	tool("bash", { command: "printf 'one'" }, undefined, false, 0, "a");
+	tool("bash", { command: "printf 'two'" }, undefined, false, 0, "b");
+	latest("b");
+	assert.deepEqual(plain(chat.render(80)), ["▸ 2 commands"]);
 });
 
 test("a small live tree uses four rows at most and never exposes commands or URLs", () => {
@@ -260,11 +282,12 @@ test("a small live tree uses four rows at most and never exposes commands or URL
 		...Array.from({ length: 5 }, (_, i) => ({ name: "read", status: "ok", args: JSON.stringify({ path: `file-${i}.ts` }) })),
 		{ name: "web_search", status: "ok", args: '{"query":"secret query"}' },
 		{ name: "web_fetch", status: "ok", args: '{"url":"https://example.test/secret"}' },
-		{ name: "bash", status: "error", args: '{"command":"shell_secret()"}' },
+		{ name: "bash", status: "ok", args: '{"command":"shell_secret()"}' },
+		{ name: "bash", status: "error", args: '{"command":"bun test private-file"}' },
 	];
 	tool("codemode", { code: "script_secret()" }, { calls });
 	latest("codemode");
-	assert.deepEqual(plain(chat.render(120)).slice(1), [" ├ 5 earlier actions", " ├ Searched web", " ├ Fetched a page", " └ Command · failed"]);
+	assert.deepEqual(plain(chat.render(120)).slice(1), [" ├ 3 earlier actions", " ├ Read file-3.ts", " ├ Read file-4.ts", " └ bun test · failed"]);
 	for (const width of [1, 8, 14, 30]) {
 		const lines = chat.render(width);
 		assert.equal(lines.length, 5);
@@ -275,7 +298,7 @@ test("a small live tree uses four rows at most and never exposes commands or URL
 	assert.equal(chat.render(80).length, 1);
 });
 
-test("live execution hooks and the view command keep the regular-mode tree opt-out", async () => {
+test("summary is default, and opt-in tree adds only useful details", async () => {
 	const chat = new Container();
 	const document = new Container();
 	for (const child of [new Container(), new Container(), chat]) document.addChild(child);
@@ -292,22 +315,27 @@ test("live execution hooks and the view command keep the regular-mode tree opt-o
 	await hooks.session_start({}, ctx);
 	chat.addChild(new ToolExecutionComponent("read", "root", { path: "current.ts" }, { outputPad: 0 }, undefined, tui, "/project"));
 	await hooks.tool_execution_start({ toolCallId: "root", toolName: "read", parentToolCallId: "codemode" }, ctx);
-	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
+	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts…"]);
 	await hooks.tool_execution_start({ toolCallId: "root", toolName: "read" }, ctx);
-	assert.deepEqual(plain(chat.render(80)), ["▾ Working…", " └ Reading current.ts…"]);
-	await command("summary", ctx);
-	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
+	const second = new ToolExecutionComponent("read", "second", { path: "other.ts" }, { outputPad: 0 }, undefined, tui, "/project");
+	second.updateResult({ content: resultText("Native preview") });
+	chat.addChild(second);
+	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts… · Read other.ts"]);
+	const third = new ToolExecutionComponent("read", "third", { path: "third.ts" }, { outputPad: 0 }, undefined, tui, "/project");
+	third.updateResult({ content: resultText("Native preview") });
+	chat.addChild(third);
+	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts… · 2 reads"]);
 	await command("tree", ctx);
+	assert.deepEqual(plain(chat.render(80)), ["▾ Reading current.ts… · 2 reads", " ├ Read other.ts", " └ Read third.ts"]);
 	await command("", ctx);
-	assert.doesNotMatch(plain(chat.render(80)).join("\n"), /Working…/);
+	assert.doesNotMatch(plain(chat.render(80)).join("\n"), /▾/);
 	await command("", ctx);
-	assert.deepEqual(notices, ["Tool summaries: summary", "Tool summaries: tree", "Tool summaries: off", "Tool summaries: tree"]);
-	assert.equal(chat.render(80).length, 2);
-	assert.equal(hooks.agent_settled, undefined);
+	assert.deepEqual(notices, ["Tool summaries: tree", "Tool summaries: off", "Tool summaries: tree"]);
+	assert.equal(chat.render(80).length, 3);
 	await hooks.message_start({ message: { role: "assistant" } }, ctx);
-	assert.equal(chat.render(80).length, 2);
+	assert.equal(chat.render(80).length, 3);
 	await hooks.message_start({ message: { role: "user" } }, ctx);
-	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
+	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts… · 2 reads"]);
 	widget.dispose();
 	assert.equal(Object.hasOwn(chat, "render"), false);
 });

@@ -1,6 +1,6 @@
 # pi-tool-summaries
 
-See what Pi is doing without scrolling through scripts, arguments, and logs. The current tool batch shows a small tree; older batches fold into one line.
+See what Pi is doing without scrolling through scripts, arguments, and logs. The latest tool batch shows a small tree; older batches fold into one line.
 
 ```text
 ▾ Working… · Edited src/worker.ts
@@ -21,7 +21,7 @@ From a local checkout, try it with `pi -e .`.
 
 ## Use
 
-- **`/tool-summaries tree`** (default) shows up to four child rows for the current batch in both regular and fullscreen mode. It folds when a new message follows or the run ends.
+- **`/tool-summaries tree`** (default) shows up to four child rows for the latest batch in regular and fullscreen mode. It stays open through the reply, then folds when another batch starts or you send a new message. Resumed history starts folded.
 - **`/tool-summaries summary`** shows one line per batch, even while Pi works. Use **`/tool-summaries off`** for Pi’s native view. With no arguments the command toggles the view off or back to your last choice for the session.
 - In fullscreen, click a summary to open or close that batch’s tree. **Ctrl+O** restores Pi’s original tool details, including diffs and output, in either mode.
 - Assistant messages and user decisions remain visible. `ask_user_question` shows the question and answer when the tool provides structured answers.

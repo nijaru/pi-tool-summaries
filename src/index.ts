@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isQuestionTool } from "./rows.ts";
 import { attachToolSummaries, type SummaryView } from "./transcript.ts";
 
 const WIDGET = "tool-summaries";
@@ -6,11 +7,11 @@ const WIDGET = "tool-summaries";
 export default function (pi: ExtensionAPI): void {
 	let view: SummaryView = "tree";
 	let lastEnabled: Exclude<SummaryView, "off"> = "tree";
-	const liveCalls = new Set<string>();
+	let latestCallId: string | undefined;
 	let redraw: (() => void) | undefined;
-	const clearLiveCalls = () => {
-		if (liveCalls.size === 0) return;
-		liveCalls.clear();
+	const setLatestCall = (id: string | undefined) => {
+		if (latestCallId === id) return;
+		latestCallId = id;
 		redraw?.();
 	};
 
@@ -33,7 +34,7 @@ export default function (pi: ExtensionAPI): void {
 		if (!ctx.hasUI) return;
 		// Below the editor: an empty widget here adds no padding to the dock.
 		ctx.ui.setWidget(WIDGET, (tui, theme) => {
-			const dispose = attachToolSummaries(tui, theme, () => ({ view, expanded: ctx.ui.getToolsExpanded(), liveCalls }));
+			const dispose = attachToolSummaries(tui, theme, () => ({ view, expanded: ctx.ui.getToolsExpanded(), latestCallId }));
 			if (!dispose) return { render: () => [], invalidate() {} };
 			redraw = () => tui.requestRender();
 			return {
@@ -41,7 +42,7 @@ export default function (pi: ExtensionAPI): void {
 				invalidate() {},
 				dispose() {
 					redraw = undefined;
-					liveCalls.clear();
+					latestCallId = undefined;
 					dispose();
 				},
 			};
@@ -49,10 +50,12 @@ export default function (pi: ExtensionAPI): void {
 	});
 	pi.on("tool_execution_start", (event) => {
 		if (!redraw || event.parentToolCallId) return;
-		liveCalls.add(event.toolCallId);
-		redraw();
+		setLatestCall(isQuestionTool(event.toolName) ? undefined : event.toolCallId);
 	});
-	// Pi can retry or continue after agent_end; only agent_settled means idle.
-	pi.on("agent_settled", clearLiveCalls);
-	pi.on("session_tree", clearLiveCalls);
+	// Leave the last batch readable through the reply and idle time. A new
+	// user message, question, or branch is a fresh conversation boundary.
+	pi.on("message_start", (event) => {
+		if (event.message.role === "user") setLatestCall(undefined);
+	});
+	pi.on("session_tree", () => setLatestCall(undefined));
 }

@@ -17,11 +17,12 @@ function fixture(mode = "regular", view = "summary") {
 	let expanded = false;
 	let redraws = 0;
 	const tui = { mode, children: [document], requestRender() { redraws++; } };
-	const liveCalls = new Set();
-	const cleanup = attachToolSummaries(tui, theme, () => ({ view, expanded, liveCalls }));
+	let latestCallId;
+	const cleanup = attachToolSummaries(tui, theme, () => ({ view, expanded, latestCallId }));
 	assert.ok(cleanup);
 	return {
-		chat, tui, cleanup, liveCalls,
+		chat, tui, cleanup,
+		latest(id) { latestCallId = id; },
 		tool(name, args, details, error = false, outputPad = 0, id = name) {
 			const component = new ToolExecutionComponent(name, id, args, { showImages: false, outputPad }, undefined, tui, "/project");
 			chat.addChild(component);
@@ -225,12 +226,12 @@ test("a fullscreen click opens only its own group and can close it again", () =>
 	assert.equal(redraws(), 2);
 });
 
-test("regular mode opens only the current batch, keeps it open between calls, and folds at prose", () => {
-	const { chat, tool, liveCalls } = fixture("regular", "tree");
+test("regular mode keeps the latest batch open through notices and prose, then moves to the next batch", () => {
+	const { chat, tool, latest } = fixture("regular", "tree");
 	tool("read", { path: "history.ts" }, undefined, false, 0, "history");
 	chat.addChild(new UserMessageComponent("Run a check."));
 	const code = tool("codemode", { code: "script_secret()" }, "running", false, 0, "current");
-	liveCalls.add("current");
+	latest("current");
 	code.updateResult({ content: resultText("raw output"), details: { calls: [
 		{ name: "read", status: "ok", args: '{"path":"/project/src/worker.ts"}' },
 		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts","oldText":"payload"}' },
@@ -243,13 +244,18 @@ test("regular mode opens only the current batch, keeps it open between calls, an
 		{ name: "bash", status: "ok", args: '{"command":"bun test"}' },
 	] } });
 	assert.deepEqual(plain(chat.render(120)).slice(-3), ["▾ Edited src/worker.ts · Tests passed", " ├ Edited src/worker.ts", " └ Ran bun test · passed"]);
+	chat.addChild(new Text("Provider notice", 0, 0));
 	chat.addChild(assistant([{ type: "text", text: "All done." }], true, "stop"));
-	assert.ok(plain(chat.render(120)).includes("▸ Edited src/worker.ts · Tests passed"));
-	assert.ok(!plain(chat.render(120)).some((line) => line.includes("└")));
+	assert.ok(plain(chat.render(120)).includes(" └ Ran bun test · passed"));
+	tool("read", { path: "next.ts" }, "running", false, 0, "next");
+	latest("next");
+	const lines = plain(chat.render(120));
+	assert.ok(lines.includes("▸ Edited src/worker.ts · Tests passed"));
+	assert.deepEqual(lines.slice(-2), ["▾ Working…", " └ Reading next.ts…"]);
 });
 
 test("a small live tree uses four rows at most and never exposes commands or URLs", () => {
-	const { chat, tool, liveCalls } = fixture("regular", "tree");
+	const { chat, tool, latest } = fixture("regular", "tree");
 	const calls = [
 		...Array.from({ length: 5 }, (_, i) => ({ name: "read", status: "ok", args: JSON.stringify({ path: `file-${i}.ts` }) })),
 		{ name: "web_search", status: "ok", args: '{"query":"secret query"}' },
@@ -257,7 +263,7 @@ test("a small live tree uses four rows at most and never exposes commands or URL
 		{ name: "bash", status: "error", args: '{"command":"shell_secret()"}' },
 	];
 	tool("codemode", { code: "script_secret()" }, { calls });
-	liveCalls.add("codemode");
+	latest("codemode");
 	assert.deepEqual(plain(chat.render(120)).slice(1), [" ├ 5 earlier actions", " ├ Searched web", " ├ Fetched a page", " └ Command · failed"]);
 	for (const width of [1, 8, 14, 30]) {
 		const lines = chat.render(width);
@@ -265,7 +271,7 @@ test("a small live tree uses four rows at most and never exposes commands or URL
 		assert.ok(lines.every((line) => visibleWidth(line) <= width));
 	}
 	assert.match(plain(chat.render(14)).at(-1), /failed/);
-	liveCalls.clear();
+	latest(undefined);
 	assert.equal(chat.render(80).length, 1);
 });
 
@@ -285,9 +291,9 @@ test("live execution hooks and the view command keep the regular-mode tree opt-o
 	extension({ registerCommand(_name, registration) { command = registration.handler; }, on(name, handler) { hooks[name] = handler; } });
 	await hooks.session_start({}, ctx);
 	chat.addChild(new ToolExecutionComponent("read", "root", { path: "current.ts" }, { outputPad: 0 }, undefined, tui, "/project"));
-	await hooks.tool_execution_start({ toolCallId: "root", parentToolCallId: "codemode" }, ctx);
+	await hooks.tool_execution_start({ toolCallId: "root", toolName: "read", parentToolCallId: "codemode" }, ctx);
 	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
-	await hooks.tool_execution_start({ toolCallId: "root" }, ctx);
+	await hooks.tool_execution_start({ toolCallId: "root", toolName: "read" }, ctx);
 	assert.deepEqual(plain(chat.render(80)), ["▾ Working…", " └ Reading current.ts…"]);
 	await command("summary", ctx);
 	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
@@ -297,14 +303,17 @@ test("live execution hooks and the view command keep the regular-mode tree opt-o
 	await command("", ctx);
 	assert.deepEqual(notices, ["Tool summaries: summary", "Tool summaries: tree", "Tool summaries: off", "Tool summaries: tree"]);
 	assert.equal(chat.render(80).length, 2);
-	await hooks.agent_settled({}, ctx);
+	assert.equal(hooks.agent_settled, undefined);
+	await hooks.message_start({ message: { role: "assistant" } }, ctx);
+	assert.equal(chat.render(80).length, 2);
+	await hooks.message_start({ message: { role: "user" } }, ctx);
 	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
 	widget.dispose();
 	assert.equal(Object.hasOwn(chat, "render"), false);
 });
 
 test("fails open on an unfamiliar layout and only attaches from the UI hook", async () => {
-	assert.equal(attachToolSummaries({ children: [new Text("unrelated", 0, 0)] }, theme, () => ({ view: "tree", expanded: false, liveCalls: new Set() })), undefined);
+	assert.equal(attachToolSummaries({ children: [new Text("unrelated", 0, 0)] }, theme, () => ({ view: "tree", expanded: false })), undefined);
 	const hooks = {};
 	extension({ registerCommand() {}, on(event, handler) { hooks[event] = handler; } });
 	let installed = false;

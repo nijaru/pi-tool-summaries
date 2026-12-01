@@ -19,11 +19,11 @@ export type SummaryView = "summary" | "tree" | "off";
 export interface TranscriptView {
 	view: SummaryView;
 	expanded: boolean;
-	/** IDs from the active run, never from restored history. */
-	liveCalls: ReadonlySet<string>;
+	/** Latest top-level activity since the last user message, not restored history. */
+	latestCallId?: string;
 }
 
-const LIVE_ROWS = 4;
+const AUTO_ROWS = 4;
 
 function branchLines(actions: Action[], width: number, pad: number, theme: Theme, limit?: number): string[] {
 	if (width <= 0) return [];
@@ -55,7 +55,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 	const questions = new WeakMap<Component, { result: ToolRow["result"]; partial: boolean; card: Component | undefined }>();
 	const render: Container["render"] = (width) => {
 		const children = chat.children.filter((child) => !isLegacyTimingRow(child));
-		const { view, expanded, liveCalls } = getView();
+		const { view, expanded, latestCallId } = getView();
 		const showDetails = expanded || view === "off";
 		useProjection = !showDetails || children.length !== chat.children.length;
 		if (!useProjection) return nativeRender.call(chat, width);
@@ -67,8 +67,8 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 		let trailing: Component[] = [];
 		let first: { child: Component; pad: number } | undefined;
 		let actions: Action[] = [];
-		let active = false;
-		const flush = (atTail = false) => {
+		let latest = false;
+		const flush = () => {
 			if (first) {
 				let group = groups.get(first.child);
 				const summary = summarize(actions);
@@ -84,7 +84,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 								if (w <= 0) return [];
 								const prefix = `${w > 1 && state.pad ? " " : ""}${state.open ? "▾" : "▸"} `;
 								const header = renderSummary(state.summary, prefix, w, theme);
-								return state.open ? [header, ...branchLines(state.actions, w, state.pad, theme, state.automatic ? LIVE_ROWS : undefined)] : [header];
+								return state.open ? [header, ...branchLines(state.actions, w, state.pad, theme, state.automatic ? AUTO_ROWS : undefined)] : [header];
 							},
 							invalidate() {},
 						}, (event) => {
@@ -96,7 +96,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 					};
 					groups.set(first.child, group = state);
 				}
-				group.automatic = atTail && active && view === "tree" && (tui.mode !== "fullscreen" || group.override === undefined);
+				group.automatic = latest && view === "tree" && (tui.mode !== "fullscreen" || group.override === undefined);
 				group.open = group.automatic || tui.mode === "fullscreen" && group.override === true;
 				group.pad = first.pad;
 				group.actions = group.open ? actions : [];
@@ -108,7 +108,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 			trailing = [];
 			first = undefined;
 			actions = [];
-			active = false;
+			latest = false;
 		};
 		for (const child of children) {
 			const row = toolRow(child);
@@ -125,7 +125,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 			} else if (row) {
 				first ??= { child, pad: row.outputPad === 0 ? 0 : 1 };
 				trailing = [];
-				active ||= row.toolCallId !== undefined && liveCalls.has(row.toolCallId);
+				latest ||= latestCallId !== undefined && row.toolCallId === latestCallId;
 				for (const action of toolActions(row)) actions.push(action);
 			} else if (child instanceof AssistantMessageComponent && assistantIsQuiet(child)) {
 				trailing.push(child);
@@ -134,7 +134,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => Trans
 				projected.push(child);
 			}
 		}
-		flush(true);
+		flush();
 		projection.children = projected;
 		return projection.render(width);
 	};

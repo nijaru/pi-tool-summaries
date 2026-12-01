@@ -4,6 +4,7 @@ import { Container, type Component, type TUI } from "@earendil-works/pi-tui";
 // These are Pi 1.7 display fields, not the model-visible transcript.
 export interface ToolRow {
 	toolName: string;
+	toolCallId?: string;
 	args: unknown;
 	cwd?: string;
 	outputPad?: number;

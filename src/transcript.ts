@@ -1,6 +1,6 @@
 import { AssistantMessageComponent, type Theme } from "@earendil-works/pi-coding-agent";
-import { Container, MouseRegion, Spacer, stripTerminalSequences, type Component, type TUI } from "@earendil-works/pi-tui";
-import { renderSummary, summarize, toolActions, type Action, type Summary } from "./activity.ts";
+import { Container, MouseRegion, Spacer, stripTerminalSequences, truncateToWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import { describeAction, renderSummary, summarize, toolActions, type Action, type Summary } from "./activity.ts";
 import { questionCard } from "./question.ts";
 import { assistantIsQuiet, findTranscript, isLegacyTimingRow, isPromptCard, isQuestionTool, toolRow, type ToolRow } from "./rows.ts";
 
@@ -15,7 +15,33 @@ function needsActivityGap(projected: Component[], width: number): boolean {
 	return false;
 }
 
-export function attachToolSummaries(tui: TUI, theme: Theme, expanded: () => boolean): (() => void) | undefined {
+export type SummaryView = "summary" | "tree" | "off";
+export interface TranscriptView {
+	view: SummaryView;
+	expanded: boolean;
+	/** IDs from the active run, never from restored history. */
+	liveCalls: ReadonlySet<string>;
+}
+
+const LIVE_ROWS = 4;
+
+function branchLines(actions: Action[], width: number, pad: number, theme: Theme, limit?: number): string[] {
+	if (width <= 0) return [];
+	const children = actions.filter((action) => !action.groupOnly);
+	const hidden = limit !== undefined && children.length > limit ? children.length - (limit - 1) : 0;
+	const shown = children.slice(hidden);
+	const lines: string[] = [];
+	const indent = width > 5 ? " ".repeat(pad + 1) : "";
+	if (hidden > 0) lines.push(truncateToWidth(`${indent}├ ${theme.fg("muted", `${hidden} earlier ${hidden === 1 ? "action" : "actions"}`)}`, width));
+	for (const [i, action] of shown.entries()) {
+		const prefix = `${indent}${i === shown.length - 1 ? "└" : "├"} `;
+		const { text, tone, note } = describeAction(action);
+		lines.push(renderSummary({ text, color: tone === "error" && note ? "muted" : tone, note: note ?? "", noteColor: tone }, prefix, width, theme));
+	}
+	return lines;
+}
+
+export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => TranscriptView): (() => void) | undefined {
 	const chat = findTranscript(tui);
 	if (!chat) return;
 
@@ -24,12 +50,13 @@ export function attachToolSummaries(tui: TUI, theme: Theme, expanded: () => bool
 	const projection = new Container();
 	const activityGap = new Spacer(1);
 	let useProjection = false;
-	type Group = { open: boolean; pad: number; summary: Summary; button: MouseRegion };
+	type Group = { override?: boolean; open: boolean; automatic: boolean; pad: number; actions: Action[]; summary: Summary; button: MouseRegion };
 	const groups = new WeakMap<Component, Group>();
 	const questions = new WeakMap<Component, { result: ToolRow["result"]; partial: boolean; card: Component | undefined }>();
 	const render: Container["render"] = (width) => {
 		const children = chat.children.filter((child) => !isLegacyTimingRow(child));
-		const showDetails = expanded();
+		const { view, expanded, liveCalls } = getView();
+		const showDetails = expanded || view === "off";
 		useProjection = !showDetails || children.length !== chat.children.length;
 		if (!useProjection) return nativeRender.call(chat, width);
 		if (showDetails) {
@@ -37,47 +64,51 @@ export function attachToolSummaries(tui: TUI, theme: Theme, expanded: () => bool
 			return projection.render(width);
 		}
 		const projected: Component[] = [];
-		let members: Component[] = [];
 		let trailing: Component[] = [];
 		let first: { child: Component; pad: number } | undefined;
 		let actions: Action[] = [];
-		const flush = () => {
+		let active = false;
+		const flush = (atTail = false) => {
 			if (first) {
 				let group = groups.get(first.child);
 				const summary = summarize(actions);
 				if (!group) {
 					const state: Group = {
 						open: false,
+						automatic: false,
 						pad: first.pad,
+						actions: [],
 						summary,
 						button: new MouseRegion({
 							render: (w) => {
 								if (w <= 0) return [];
-								const marker = state.open && tui.mode === "fullscreen" ? "▾" : "▸";
-								const prefix = `${w > 1 && state.pad ? " " : ""}${marker} `;
-								return [renderSummary(state.summary, prefix, w, theme)];
+								const prefix = `${w > 1 && state.pad ? " " : ""}${state.open ? "▾" : "▸"} `;
+								const header = renderSummary(state.summary, prefix, w, theme);
+								return state.open ? [header, ...branchLines(state.actions, w, state.pad, theme, state.automatic ? LIVE_ROWS : undefined)] : [header];
 							},
 							invalidate() {},
 						}, (event) => {
-							if (tui.mode !== "fullscreen" || event.type !== "click" || event.button !== "left") return;
-							state.open = !state.open;
+							if (tui.mode !== "fullscreen" || event.y !== 0 || event.type !== "click" || event.button !== "left") return;
+							state.override = !state.open;
 							tui.requestRender();
 							return { handled: true };
 						}),
 					};
 					groups.set(first.child, group = state);
 				}
+				group.automatic = atTail && active && view === "tree" && (tui.mode !== "fullscreen" || group.override === undefined);
+				group.open = group.automatic || tui.mode === "fullscreen" && group.override === true;
 				group.pad = first.pad;
+				group.actions = group.open ? actions : [];
 				group.summary = summary;
 				if (needsActivityGap(projected, width)) projected.push(activityGap);
 				projected.push(group.button);
-				if (group.open && tui.mode === "fullscreen") for (const member of members) projected.push(member);
 			}
 			for (const child of trailing) projected.push(child);
-			members = [];
 			trailing = [];
 			first = undefined;
 			actions = [];
+			active = false;
 		};
 		for (const child of children) {
 			const row = toolRow(child);
@@ -93,8 +124,8 @@ export function attachToolSummaries(tui: TUI, theme: Theme, expanded: () => bool
 				projected.push(question.card ?? child);
 			} else if (row) {
 				first ??= { child, pad: row.outputPad === 0 ? 0 : 1 };
-				members.push(...trailing, child);
 				trailing = [];
+				active ||= row.toolCallId !== undefined && liveCalls.has(row.toolCallId);
 				for (const action of toolActions(row)) actions.push(action);
 			} else if (child instanceof AssistantMessageComponent && assistantIsQuiet(child)) {
 				trailing.push(child);
@@ -103,7 +134,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, expanded: () => bool
 				projected.push(child);
 			}
 		}
-		flush();
+		flush(true);
 		projection.children = projected;
 		return projection.render(width);
 	};

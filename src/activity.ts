@@ -20,7 +20,7 @@ const CATEGORIES = {
 } as const;
 type Kind = keyof typeof CATEGORIES;
 type Status = "running" | "ok" | "error" | "cancelled";
-export type Action = { kind: Kind; status: Status; target?: string; results?: number; warnings?: number; test?: boolean };
+export type Action = { kind: Kind; status: Status; target?: string; results?: number; warnings?: number; test?: boolean; groupOnly?: boolean };
 type Tone = "error" | "warning" | "muted";
 export type Summary = { text: string; color: Tone; note: string; noteColor: Tone };
 
@@ -61,8 +61,10 @@ function targetFor(kind: Kind, status: Status, args: unknown, cwd?: string): str
 function simpleAction(kind: Kind, status: Status, args: unknown, cwd?: string): Action {
 	const command = kind === "command" ? record(args)?.command : undefined;
 	// A compound command or a truncated preview cannot establish a check outcome.
-	const test = typeof command === "string" && /^(?:(?:bun|npm|pnpm|cargo) test|go test \.\/\.\.\.|(?:uv run )?pytest)$/.test(command.trim());
-	return { kind, status, target: targetFor(kind, status, args, cwd), test };
+	const simple = typeof command === "string" ? command.trim() : "";
+	const test = /^(?:(?:bun|npm|pnpm|cargo) test|go test \.\/\.\.\.|(?:uv run )?pytest)$/.test(simple);
+	const safeCommand = test || /^(?:git (?:status(?: --short)?|diff --check)|(?:bun|cargo) check|bun run check)$/.test(simple);
+	return { kind, status, target: safeCommand ? simple : targetFor(kind, status, args, cwd), test };
 }
 
 function nestedArgs(preview: unknown): unknown {
@@ -109,13 +111,39 @@ export function toolActions(row: ToolRow): Action[] {
 	if (nested.length === 0 || status === "error" && !nested.some((action) => action.status === "error")) {
 		nested.push({ kind: "other", status });
 	} else if (status === "running" && !nested.some((action) => action.status === "running")) {
-		nested.push({ kind: "other", status });
+		// Keep the header live between nested calls, without a fictitious child row.
+		nested.push({ kind: "other", status, groupOnly: true });
 	}
 	return nested;
 }
 
 function countLabel(count: number, noun: string): string {
 	return `${count} ${noun}${count === 1 ? "" : noun.endsWith("search") ? "es" : "s"}`;
+}
+
+const RUNNING: Record<Kind, string> = {
+	read: "Reading", edit: "Editing", write: "Writing", command: "Running a command", find: "Searching files",
+	list: "Listing files", search: "Searching web", fetch: "Fetching a page", research: "Researching on the web",
+	subagent: "Waiting for a subagent", other: "Running a tool",
+};
+
+export function describeAction(action: Action): { text: string; tone: Tone; note?: string } {
+	const { kind, status, target, results, test } = action;
+	const [verb, noun] = CATEGORIES[kind];
+	if (status === "error" || status === "cancelled") {
+		return {
+			text: (target && kind === "command" ? target : `${noun.charAt(0).toUpperCase()}${noun.slice(1)}${target ? ` ${target}` : ""}`),
+			tone: status === "error" ? "error" : "muted",
+			note: status === "error" ? "failed" : "cancelled",
+		};
+	}
+	const running = status === "running";
+	const label = target && kind === "command" ? (running ? "Running" : "Ran") : running ? RUNNING[kind] : verb;
+	return {
+		text: `${label}${target ? ` ${target}` : ""}${running ? "…" : ""}`,
+		tone: running ? "warning" : "muted",
+		note: !running && test ? "passed" : !running && results !== undefined ? countLabel(results, "result") : undefined,
+	};
 }
 
 export function summarize(actions: Action[]): Summary {
@@ -139,10 +167,13 @@ export function summarize(actions: Action[]): Summary {
 		if (changes && ROUTINE.has(kind)) continue;
 		const bucket = completed.get(kind);
 		if (!bucket) continue;
-		const [verb, noun] = CATEGORIES[kind];
-		const { count, first: { target, results } } = bucket;
+		const [, noun] = CATEGORIES[kind];
+		const { count, first } = bucket;
+		const { target } = first;
 		if (count === 1) {
-			parts.push(`${verb}${target ? ` ${target}` : ""}${results === undefined ? "" : ` · ${countLabel(results, "result")}`}`);
+			// Only the group-wide verdict can say tests passed.
+			const { text, note } = describeAction(first.test ? { ...first, test: false } : first);
+			parts.push(note ? `${text} · ${note}` : text);
 		} else if (kind === "fetch") {
 			parts.push(`${countLabel(count, "page")} fetched`);
 		} else {

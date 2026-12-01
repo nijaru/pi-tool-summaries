@@ -10,19 +10,20 @@ const theme = { fg: (_color, text) => text };
 const plain = (lines) => lines.map((line) => stripTerminalSequences(line).trimEnd());
 const resultText = (text) => [{ type: "text", text }];
 
-function fixture(mode = "regular") {
+function fixture(mode = "regular", view = "summary") {
 	const document = new Container();
 	const chat = new Container();
 	for (const child of [new Container(), new Container(), chat]) document.addChild(child);
 	let expanded = false;
 	let redraws = 0;
 	const tui = { mode, children: [document], requestRender() { redraws++; } };
-	const cleanup = attachToolSummaries(tui, theme, () => expanded);
+	const liveCalls = new Set();
+	const cleanup = attachToolSummaries(tui, theme, () => ({ view, expanded, liveCalls }));
 	assert.ok(cleanup);
 	return {
-		chat, tui, cleanup,
-		tool(name, args, details, error = false, outputPad = 0) {
-			const component = new ToolExecutionComponent(name, name, args, { showImages: false, outputPad }, undefined, tui, "/project");
+		chat, tui, cleanup, liveCalls,
+		tool(name, args, details, error = false, outputPad = 0, id = name) {
+			const component = new ToolExecutionComponent(name, id, args, { showImages: false, outputPad }, undefined, tui, "/project");
 			chat.addChild(component);
 			if (details !== "running") {
 				component.updateResult({ details, isError: error, content: resultText("Native preview") });
@@ -215,14 +216,95 @@ test("a fullscreen click opens only its own group and can close it again", () =>
 	const lines = plain(chat.render(80));
 	assert.equal(lines[0], "▾ Read first");
 	assert.equal(lines.at(-1), "▸ Read second");
-	assert.equal(lines.filter((line) => line.includes("Native preview")).length, 1);
+	assert.equal(lines[1], " └ Read first");
+	assert.ok(!lines.some((line) => line.includes("Native preview")));
+	const clickChild = chat.handleMouse({ type: "click", button: "left", x: 2, y: 1, screenX: 2, screenY: 1, width: 80, height: lines.length });
+	assert.ok(!clickChild?.handled);
 	assert.ok(clickFirst()?.handled);
 	assert.deepEqual(plain(chat.render(80)), ["▸ Read first", "Boundary", "", "▸ Read second"]);
 	assert.equal(redraws(), 2);
 });
 
+test("regular mode opens only the current batch, keeps it open between calls, and folds at prose", () => {
+	const { chat, tool, liveCalls } = fixture("regular", "tree");
+	tool("read", { path: "history.ts" }, undefined, false, 0, "history");
+	chat.addChild(new UserMessageComponent("Run a check."));
+	const code = tool("codemode", { code: "script_secret()" }, "running", false, 0, "current");
+	liveCalls.add("current");
+	code.updateResult({ content: resultText("raw output"), details: { calls: [
+		{ name: "read", status: "ok", args: '{"path":"/project/src/worker.ts"}' },
+		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts","oldText":"payload"}' },
+		{ name: "bash", status: "running", args: '{"command":"bun test"}' },
+	] } }, true);
+	assert.deepEqual(plain(chat.render(120)).slice(-4), ["▾ Working… · Edited src/worker.ts", " ├ Read src/worker.ts", " ├ Edited src/worker.ts", " └ Running bun test…"]);
+	assert.equal(plain(chat.render(120))[0], "▸ Read history.ts");
+	code.updateResult({ content: resultText("raw output"), details: { calls: [
+		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts"}' },
+		{ name: "bash", status: "ok", args: '{"command":"bun test"}' },
+	] } });
+	assert.deepEqual(plain(chat.render(120)).slice(-3), ["▾ Edited src/worker.ts · Tests passed", " ├ Edited src/worker.ts", " └ Ran bun test · passed"]);
+	chat.addChild(assistant([{ type: "text", text: "All done." }], true, "stop"));
+	assert.ok(plain(chat.render(120)).includes("▸ Edited src/worker.ts · Tests passed"));
+	assert.ok(!plain(chat.render(120)).some((line) => line.includes("└")));
+});
+
+test("a small live tree uses four rows at most and never exposes commands or URLs", () => {
+	const { chat, tool, liveCalls } = fixture("regular", "tree");
+	const calls = [
+		...Array.from({ length: 5 }, (_, i) => ({ name: "read", status: "ok", args: JSON.stringify({ path: `file-${i}.ts` }) })),
+		{ name: "web_search", status: "ok", args: '{"query":"secret query"}' },
+		{ name: "web_fetch", status: "ok", args: '{"url":"https://example.test/secret"}' },
+		{ name: "bash", status: "error", args: '{"command":"shell_secret()"}' },
+	];
+	tool("codemode", { code: "script_secret()" }, { calls });
+	liveCalls.add("codemode");
+	assert.deepEqual(plain(chat.render(120)).slice(1), [" ├ 5 earlier actions", " ├ Searched web", " ├ Fetched a page", " └ Command · failed"]);
+	for (const width of [1, 8, 14, 30]) {
+		const lines = chat.render(width);
+		assert.equal(lines.length, 5);
+		assert.ok(lines.every((line) => visibleWidth(line) <= width));
+	}
+	assert.match(plain(chat.render(14)).at(-1), /failed/);
+	liveCalls.clear();
+	assert.equal(chat.render(80).length, 1);
+});
+
+test("live execution hooks and the view command keep the regular-mode tree opt-out", async () => {
+	const chat = new Container();
+	const document = new Container();
+	for (const child of [new Container(), new Container(), chat]) document.addChild(child);
+	const tui = { mode: "regular", children: [document], requestRender() {} };
+	const hooks = {};
+	let command, widget;
+	const notices = [];
+	const ctx = { hasUI: true, ui: {
+		setWidget(_name, factory) { widget = factory(tui, theme); },
+		getToolsExpanded() { return false; },
+		notify(message) { notices.push(message); },
+	} };
+	extension({ registerCommand(_name, registration) { command = registration.handler; }, on(name, handler) { hooks[name] = handler; } });
+	await hooks.session_start({}, ctx);
+	chat.addChild(new ToolExecutionComponent("read", "root", { path: "current.ts" }, { outputPad: 0 }, undefined, tui, "/project"));
+	await hooks.tool_execution_start({ toolCallId: "root", parentToolCallId: "codemode" }, ctx);
+	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
+	await hooks.tool_execution_start({ toolCallId: "root" }, ctx);
+	assert.deepEqual(plain(chat.render(80)), ["▾ Working…", " └ Reading current.ts…"]);
+	await command("summary", ctx);
+	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
+	await command("tree", ctx);
+	await command("", ctx);
+	assert.doesNotMatch(plain(chat.render(80)).join("\n"), /Working…/);
+	await command("", ctx);
+	assert.deepEqual(notices, ["Tool summaries: summary", "Tool summaries: tree", "Tool summaries: off", "Tool summaries: tree"]);
+	assert.equal(chat.render(80).length, 2);
+	await hooks.agent_settled({}, ctx);
+	assert.deepEqual(plain(chat.render(80)), ["▸ Working…"]);
+	widget.dispose();
+	assert.equal(Object.hasOwn(chat, "render"), false);
+});
+
 test("fails open on an unfamiliar layout and only attaches from the UI hook", async () => {
-	assert.equal(attachToolSummaries({ children: [new Text("unrelated", 0, 0)] }, theme, () => false), undefined);
+	assert.equal(attachToolSummaries({ children: [new Text("unrelated", 0, 0)] }, theme, () => ({ view: "tree", expanded: false, liveCalls: new Set() })), undefined);
 	const hooks = {};
 	extension({ registerCommand() {}, on(event, handler) { hooks[event] = handler; } });
 	let installed = false;

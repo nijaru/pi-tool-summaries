@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "bun:test";
+import { AgentSessionRuntime, createAgentSessionFromServices, createAgentSessionServices, InteractiveMode, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import extension from "../src/index.ts";
+
+// Exercise Pi's actual document layout, widget lifecycle and restored tool rows.
+// Only the terminal device is synthetic; no interactive input or provider calls.
+for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} folds restored tools and restores native details`, async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-tool-summaries-"));
+	const previous = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, PI_OFFLINE: process.env.PI_OFFLINE };
+	process.env.PI_CODING_AGENT_DIR = dir;
+	process.env.PI_OFFLINE = "1";
+	let runtime, mode;
+	try {
+		const settingsManager = SettingsManager.inMemory({ quietStartup: true, radiusIntroShown: true });
+		const services = await createAgentSessionServices({
+			cwd: dir, agentDir: dir, settingsManager,
+			resourceLoaderOptions: {
+				extensionFactories: [extension], noExtensions: true, noSkills: true,
+				noPromptTemplates: true, noThemes: true, noContextFiles: true,
+			},
+		});
+		const sessionManager = SessionManager.inMemory(dir);
+		const timestamp = Date.now();
+		sessionManager.appendMessage({ role: "assistant", provider: "fixture", api: "openai-responses", model: "fixture", timestamp,
+			usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+			content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "example.ts" } }], stopReason: "toolUse" });
+		sessionManager.appendMessage({ role: "toolResult", toolCallId: "read-1", toolName: "read", timestamp,
+			content: [{ type: "text", text: "original tool output" }], isError: false });
+		const { session } = await createAgentSessionFromServices({ services, sessionManager });
+		runtime = new AgentSessionRuntime(session, services, () => { throw new Error("Unexpected session replacement"); });
+		const terminal = {
+			columns: 100, rows: 30, kittyProtocolActive: false,
+			start() {}, stop() {}, write() {}, moveBy() {}, hideCursor() {}, showCursor() {}, clearLine() {},
+			clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
+		};
+		mode = new InteractiveMode(runtime, { tuiMode, terminal });
+		await mode.init();
+		const transcript = () => stripTerminalSequences(mode.chatContainer.render(100).join("\n"));
+		assert.match(transcript(), /▸ Read example.ts/);
+		assert.doesNotMatch(transcript(), /original tool output/);
+		mode.setToolsExpanded(true);
+		assert.match(transcript(), /original tool output/);
+		mode.setToolsExpanded(false);
+		assert.match(transcript(), /▸ Read example.ts/);
+		await runtime.dispose();
+		runtime = undefined;
+		assert.equal(Object.hasOwn(mode.chatContainer, "render"), false);
+	} finally {
+		mode?.stop();
+		await runtime?.dispose();
+		for (const [key, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		await rm(dir, { recursive: true, force: true });
+	}
+});

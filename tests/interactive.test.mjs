@@ -31,6 +31,16 @@ for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} folds resto
 			content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "example.ts" } }], stopReason: "toolUse" });
 		sessionManager.appendMessage({ role: "toolResult", toolCallId: "read-1", toolName: "read", timestamp,
 			content: [{ type: "text", text: "original tool output" }], isError: false });
+		sessionManager.appendMessage({ role: "user", content: "Check the edit", timestamp });
+		sessionManager.appendMessage({ role: "assistant", provider: "fixture", api: "openai-responses", model: "fixture", timestamp,
+			usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+			content: [{ type: "toolCall", id: "code-1", name: "codemode", arguments: { code: "private_script()" } }], stopReason: "toolUse" });
+		sessionManager.appendMessage({ role: "toolResult", toolCallId: "code-1", toolName: "codemode", timestamp,
+			content: [{ type: "text", text: "original script output" }], isError: false, details: { calls: [
+				{ name: "bash", status: "ok", args: '{"command":"bun test"}' },
+				{ name: "edit", status: "ok", args: '{"path":"example.ts"}' },
+				{ name: "bash", status: "error", args: '{"command":"bun test private.test.ts"}' },
+			] } });
 		const { session } = await createAgentSessionFromServices({ services, sessionManager });
 		runtime = new AgentSessionRuntime(session, services, () => { throw new Error("Unexpected session replacement"); });
 		const terminal = {
@@ -42,9 +52,11 @@ for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} folds resto
 		await mode.init();
 		const transcript = () => stripTerminalSequences(mode.chatContainer.render(100).join("\n"));
 		assert.match(transcript(), /▸ Read example.ts/);
-		assert.doesNotMatch(transcript(), /original tool output/);
+		assert.match(transcript(), /▸ Edited example.ts · bun test failed/);
+		assert.doesNotMatch(transcript(), /original tool output|private|Tests passed|original script output/);
 		mode.setToolsExpanded(true);
 		assert.match(transcript(), /original tool output/);
+		assert.match(transcript(), /original script output/);
 		mode.setToolsExpanded(false);
 		assert.match(transcript(), /▸ Read example.ts/);
 		await runtime.dispose();

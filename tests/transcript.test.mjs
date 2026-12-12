@@ -124,7 +124,48 @@ test("does not infer test success from shell compounds or mixed test results", (
 	assert.deepEqual(plain(chat.render(120)), ["▸ Ran a command"]);
 	tool("bash", { command: "bun test" });
 	tool("bash", { command: "npm test" }, undefined, true);
-	assert.deepEqual(plain(chat.render(120)), ["▸ 2 commands · test failed"]);
+	assert.deepEqual(plain(chat.render(120)), ["▸ 2 commands · npm test failed"]);
+});
+
+test("a test verdict does not move past later changes, even inside Codemode", () => {
+	const { chat, tool } = fixture();
+	tool("bash", { command: "bun test" });
+	tool("edit", { path: "app.ts" });
+	assert.deepEqual(plain(chat.render(100)), ["▸ Tests passed · Edited app.ts"]);
+	tool("codemode", {}, { calls: [
+		{ name: "bash", status: "ok", args: '{"command":"npm test"}' },
+		{ name: "write", status: "ok", args: '{"path":"app.test.ts"}' },
+	] });
+	assert.deepEqual(plain(chat.render(100)), ["▸ Edited app.ts · Tests passed · Wrote app.test.ts"]);
+	tool("bash", { command: "bun test" });
+	assert.deepEqual(plain(chat.render(100)), ["▸ Edited app.ts · Wrote app.test.ts · Tests passed"]);
+});
+
+test("a targeted rerun supersedes the green headline and keeps its arguments private", () => {
+	const { chat, tool } = fixture();
+	tool("edit", { path: "app.ts" });
+	tool("bash", { command: "bun test" });
+	const rerun = tool("bash", { command: "bun test private.test.ts" }, "running");
+	assert.doesNotMatch(plain(chat.render(100))[0], /passed|private/);
+	rerun.updateResult({ isError: true, content: resultText("private output") });
+	assert.deepEqual(plain(chat.render(100)), ["▸ Edited app.ts · bun test failed"]);
+	assert.match(plain(chat.render(14))[0], /failed/);
+});
+
+test("nested checks keep safe failure labels and count other failures", () => {
+	const { chat, tool } = fixture();
+	tool("codemode", {}, { calls: [
+		{ name: "edit", status: "ok", args: '{"path":"app.ts"}' },
+		{ name: "bash", status: "error", args: '{"command":"bun run check --private"}' },
+		{ name: "bash", status: "error", args: '{"command":"private command"}' },
+	] }, true);
+	assert.deepEqual(plain(chat.render(100)), ["▸ Edited app.ts · bun run check failed · 1 other failure"]);
+});
+
+test("do not blame a named check for failure of a shell compound", () => {
+	const { chat, tool } = fixture();
+	tool("bash", { command: "bun test && private-command" }, undefined, true);
+	assert.deepEqual(plain(chat.render(80)), ["▸ Command failed"]);
 });
 
 test("adds one gap after prose, reuses existing padding, and aligns with the message inset", () => {
@@ -268,6 +309,17 @@ test("a single read recovers a complete path from bounded args without inventing
 	}
 });
 
+test("separator text in a filename cannot hide a different tree action", () => {
+	const { chat, tool, latest } = fixture("regular", "tree");
+	tool("read", { path: "config.ts" });
+	tool("edit", { path: "folder · Read config.ts · notes.md" });
+	latest("edit");
+	assert.deepEqual(plain(chat.render(100)), [
+		"▾ Edited folder · Read config.ts · notes.md",
+		" └ Read config.ts",
+	]);
+});
+
 test("a batch of generic commands never opens a tree", () => {
 	const { chat, tool, latest } = fixture("regular", "tree");
 	tool("bash", { command: "printf 'one'" }, undefined, false, 0, "a");
@@ -342,6 +394,27 @@ test("summary is default, and opt-in tree adds only useful details", async () =>
 	await hooks.session_shutdown({}, ctx);
 	assert.equal(widget, undefined);
 	assert.equal(Object.hasOwn(chat, "render"), false);
+});
+
+test("narrow headlines keep failures visible with or without a completed action", () => {
+	const { chat, tool } = fixture();
+	tool("bash", { command: "git diff --check" }, undefined, true);
+	assert.match(plain(chat.render(12))[0], /failed/);
+	tool("edit", { path: "app.ts" });
+	assert.deepEqual(plain(chat.render(100)), ["▸ Edited app.ts · git diff --check failed"]);
+	for (let width = 1; width < 80; width++) {
+		const [line] = chat.render(width);
+		assert.ok(visibleWidth(line) <= width);
+		if (width >= 8) assert.match(plain([line])[0], /failed/);
+	}
+});
+
+test("a new native renderer installed during the session survives disposal", () => {
+	const { chat, cleanup } = fixture();
+	const replacement = chat.render = () => ["New renderer"];
+	cleanup();
+	assert.equal(chat.render, replacement);
+	assert.equal(Object.hasOwn(chat, "handleMouse"), false);
 });
 
 test("leaves an already customized transcript alone", () => {

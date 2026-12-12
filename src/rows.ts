@@ -1,7 +1,7 @@
 import { AssistantMessageComponent, SkillInvocationMessageComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Container, type Component, type TUI } from "@earendil-works/pi-tui";
 
-// These are Pi 1.7 display fields, not the model-visible transcript.
+// Pi display fields, not the model-visible transcript. Keep private-field access here.
 export interface ToolRow {
 	toolName: string;
 	toolCallId?: string;
@@ -21,7 +21,8 @@ export function record(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" ? value as Record<string, unknown> : undefined;
 }
 
-export function assistantIsQuiet(child: AssistantMessageComponent): boolean {
+export function assistantIsQuiet(child: Component): boolean {
+	if (!(child instanceof AssistantMessageComponent)) return false;
 	const { lastMessage, hideThinkingBlock, thinkingVisibilityOverrides } = child as unknown as AssistantRow;
 	if (!lastMessage || !Array.isArray(lastMessage.content)) return false;
 	if (["aborted", "error", "length"].includes(lastMessage.stopReason ?? "")) return false;

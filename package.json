@@ -1,6 +1,6 @@
 {
   "name": "@nijaru/pi-tool-summaries",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "One-line summaries for tool activity in Pi's transcript.",
   "type": "module",
   "license": "MIT",

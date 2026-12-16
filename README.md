@@ -14,7 +14,7 @@ Order matters: “Tests passed · Edited” means the edit came **after** the te
 ## Install
 
 ```sh
-pi install git:github.com/nijaru/pi-tool-summaries
+pi install npm:@nijaru/pi-tool-summaries
 ```
 
 From a local checkout, try it with `pi -e .`.

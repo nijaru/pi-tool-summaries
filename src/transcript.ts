@@ -2,7 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, stripTerminalSequences, type Component, type TUI } from "@earendil-works/pi-tui";
 import { batches } from "./batches.ts";
 import { questionCard } from "./question.ts";
-import { BatchView } from "./render.ts";
+import { batchSummary } from "./render.ts";
 import { findTranscript, isLegacyTimingRow, isPromptCard, type ToolRow } from "./rows.ts";
 
 function needsActivityGap(projected: Component[], width: number): boolean {
@@ -16,16 +16,7 @@ function needsActivityGap(projected: Component[], width: number): boolean {
 	return false;
 }
 
-export type SummaryView = "summary" | "tree" | "off";
-export interface TranscriptView {
-	view: SummaryView;
-	expanded: boolean;
-	/** Latest top-level activity since the last user message, not restored history. */
-	latestCallId?: string;
-}
-
-function createProjection(tui: TUI, theme: Theme) {
-	const groups = new WeakMap<Component, BatchView>();
+function createProjection(theme: Theme) {
 	const questions = new WeakMap<Component, { result: ToolRow["result"]; partial: boolean; card?: Component }>();
 	const gap = new Spacer(1);
 
@@ -38,9 +29,9 @@ function createProjection(tui: TUI, theme: Theme) {
 		return cached.card;
 	}
 
-	return (children: Component[], width: number, { view, latestCallId }: TranscriptView) => {
+	return (children: Component[], width: number) => {
 		const projected: Component[] = [];
-		for (const item of batches(children, latestCallId)) {
+		for (const item of batches(children)) {
 			if (item.kind === "native") {
 				projected.push(item.child);
 			} else if (item.kind === "question") {
@@ -48,36 +39,29 @@ function createProjection(tui: TUI, theme: Theme) {
 				if (card && needsActivityGap(projected, width)) projected.push(gap);
 				projected.push(card ?? item.child);
 			} else {
-				let group = groups.get(item.key);
-				if (group) group.update(item, view === "tree");
-				else {
-					group = new BatchView(tui, theme, item, view === "tree");
-					groups.set(item.key, group);
-				}
 				if (needsActivityGap(projected, width)) projected.push(gap);
-				projected.push(group.button);
+				projected.push(batchSummary(item, theme));
 			}
 		}
 		return projected;
 	};
 }
 
-export function attachToolSummaries(tui: TUI, theme: Theme, getView: () => TranscriptView): (() => void) | undefined {
+export function attachToolSummaries(tui: TUI, theme: Theme, isExpanded: () => boolean): (() => void) | undefined {
 	const chat = findTranscript(tui);
 	if (!chat) return;
 	const nativeRender = chat.render;
 	const nativeMouse = chat.handleMouse;
 	const projection = new Container();
-	const project = createProjection(tui, theme);
+	const project = createProjection(theme);
 	let useProjection = false;
 
 	const render: Container["render"] = width => {
 		const children = chat.children.filter(child => !isLegacyTimingRow(child));
-		const view = getView();
-		const showDetails = view.expanded || view.view === "off";
+		const showDetails = isExpanded();
 		useProjection = !showDetails || children.length !== chat.children.length;
 		if (!useProjection) return nativeRender.call(chat, width);
-		projection.children = showDetails ? children : project(children, width, view);
+		projection.children = showDetails ? children : project(children, width);
 		return projection.render(width);
 	};
 	const mouse: Container["handleMouse"] = (event) => useProjection

@@ -21,10 +21,8 @@ From a local checkout, try it with `pi -e .`.
 
 ## Use
 
-- **`/tool-summaries summary`** (default) shows one line per batch, even while Pi works.
-- **`/tool-summaries tree`** adds up to four rows to the latest batch when they provide details missing from the headline. Generic command rows and duplicates stay hidden. The latest tree stays open through the reply; resumed history starts folded.
-- In fullscreen, click a summary to open or close its tree when extra details are available. **Ctrl+O** restores Pi’s original tool details, including diffs and output, in either mode.
-- **`/tool-summaries off`** restores Pi’s native tool view. With no arguments, the command toggles the view off or back to your last choice for the session.
+Use Pi’s built-in **Ctrl+O** toggle. Collapsed, each batch takes one line, even while tools run. Expanded, Pi shows its original tool calls, diffs, and output. Press **Ctrl+O** again to return to summaries.
+
 - Assistant messages and user decisions remain visible. `ask_user_question` shows the question and answer when the tool provides structured answers.
 - Search queries, URLs, and Codemode source stay behind expansion. When Pi records nested calls, their actions count toward the group.
 

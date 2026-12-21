@@ -10,19 +10,16 @@ const theme = { fg: (_color, text) => text };
 const plain = (lines) => lines.map((line) => stripTerminalSequences(line).trimEnd());
 const resultText = (text) => [{ type: "text", text }];
 
-function fixture(mode = "regular", view = "summary") {
+function fixture(mode = "regular") {
 	const document = new Container();
 	const chat = new Container();
 	for (const child of [new Container(), new Container(), chat]) document.addChild(child);
 	let expanded = false;
-	let redraws = 0;
-	const tui = { mode, children: [document], requestRender() { redraws++; } };
-	let latestCallId;
-	const cleanup = attachToolSummaries(tui, theme, () => ({ view, expanded, latestCallId }));
+	const tui = { mode, children: [document], requestRender() {} };
+	const cleanup = attachToolSummaries(tui, theme, () => expanded);
 	assert.ok(cleanup);
 	return {
 		chat, tui, cleanup,
-		latest(id) { latestCallId = id; },
 		tool(name, args, details, error = false, outputPad = 0, id = name) {
 			const component = new ToolExecutionComponent(name, id, args, { showImages: false, outputPad }, undefined, tui, "/project");
 			chat.addChild(component);
@@ -32,7 +29,6 @@ function fixture(mode = "regular", view = "summary") {
 			return component;
 		},
 		expand(value) { expanded = value; },
-		redraws: () => redraws,
 	};
 }
 
@@ -248,60 +244,24 @@ test("legacy TPS cards neither interrupt activity nor reappear on expansion", ()
 	assert.doesNotMatch(native, /legacy timing row/);
 });
 
-test("a fullscreen click opens only its own group and can close it again", () => {
-	const { chat, tool, redraws } = fixture("fullscreen");
-	tool("read", { path: "first" });
-	tool("read", { path: "also-first" });
-	chat.addChild(new Text("Boundary", 0, 0));
-	tool("read", { path: "second" });
-	const clickFirst = () => chat.handleMouse({ type: "click", button: "left", x: 0, y: 0, screenX: 0, screenY: 0, width: 80, height: chat.render(80).length });
-	assert.ok(clickFirst()?.handled);
-	const lines = plain(chat.render(80));
-	assert.equal(lines[0], "▾ 2 reads");
-	assert.equal(lines.at(-1), "▸ Read second");
-	assert.deepEqual(lines.slice(1, 3), [" ├ Read first", " └ Read also-first"]);
-	assert.ok(!lines.some((line) => line.includes("Native preview")));
-	const clickChild = chat.handleMouse({ type: "click", button: "left", x: 2, y: 1, screenX: 2, screenY: 1, width: 80, height: lines.length });
-	assert.ok(!clickChild?.handled);
-	assert.ok(clickFirst()?.handled);
-	assert.deepEqual(plain(chat.render(80)), ["▸ 2 reads", "Boundary", "", "▸ Read second"]);
-	assert.equal(redraws(), 2);
-});
-
-test("regular mode keeps the latest batch open through notices and prose, then moves to the next batch", () => {
-	const { chat, tool, latest } = fixture("regular", "tree");
-	tool("read", { path: "history.ts" }, undefined, false, 0, "history");
-	chat.addChild(new UserMessageComponent("Run a check."));
-	const code = tool("codemode", { code: "script_secret()" }, "running", false, 0, "current");
-	latest("current");
-	code.updateResult({ content: resultText("raw output"), details: { calls: [
-		{ name: "read", status: "ok", args: '{"path":"/project/src/worker.ts"}' },
-		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts","oldText":"payload"}' },
-		{ name: "bash", status: "running", args: '{"command":"bun test"}' },
-	] } }, true);
-	assert.deepEqual(plain(chat.render(120)).slice(-2), ["▾ Running bun test… · Edited src/worker.ts", " └ Read src/worker.ts"]);
-	assert.equal(plain(chat.render(120))[0], "▸ Read history.ts");
-	code.updateResult({ content: resultText("raw output"), details: { calls: [
-		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts"}' },
-		{ name: "bash", status: "ok", args: '{"command":"bun test"}' },
-	] } });
-	assert.deepEqual(plain(chat.render(120)).slice(-2), ["▾ Edited src/worker.ts · Tests passed", " └ Ran bun test · passed"]);
-	chat.addChild(new Text("Provider notice", 0, 0));
-	chat.addChild(assistant([{ type: "text", text: "All done." }], true, "stop"));
-	assert.ok(plain(chat.render(120)).includes(" └ Ran bun test · passed"));
-	tool("read", { path: "next.ts" }, "running", false, 0, "next");
-	latest("next");
-	const lines = plain(chat.render(120));
-	assert.ok(lines.includes("▸ Edited src/worker.ts · Tests passed"));
-	assert.equal(lines.at(-1), "▸ Reading next.ts…");
+test("fullscreen uses Pi's expansion state in both directions", () => {
+	const { chat, tool, expand } = fixture("fullscreen");
+	const first = tool("read", { path: "first" });
+	const second = tool("read", { path: "second" });
+	assert.deepEqual(plain(chat.render(80)), ["▸ 2 reads"]);
+	expand(true);
+	first.setExpanded(true);
+	second.setExpanded(true);
+	assert.deepEqual(chat.render(80), [...first.render(80), ...second.render(80)]);
+	expand(false);
+	assert.deepEqual(plain(chat.render(80)), ["▸ 2 reads"]);
 });
 
 test("a single read recovers a complete path from bounded args without inventing a filename", () => {
-	const { chat, tool, latest } = fixture("regular", "tree");
+	const { chat, tool } = fixture();
 	const code = tool("codemode", { code: "secret" }, { calls: [
 		{ name: "read", status: "ok", args: '{"offset":20,"path":"src/actual.ts"...' },
 	] });
-	latest("codemode");
 	assert.deepEqual(plain(chat.render(80)), ["▸ Read src/actual.ts"]);
 	for (const args of ['{"path":"/truncated/fi...', '{"content":"\\"path\\":\\"bogus.ts\\"...', '{"other":{"path":"nested.ts"},...']) {
 		code.updateResult({ content: resultText("raw"), details: { calls: [{ name: "read", status: "ok", args }] } });
@@ -309,69 +269,31 @@ test("a single read recovers a complete path from bounded args without inventing
 	}
 });
 
-test("separator text in a filename cannot hide a different tree action", () => {
-	const { chat, tool, latest } = fixture("regular", "tree");
-	tool("read", { path: "config.ts" });
-	tool("edit", { path: "folder · Read config.ts · notes.md" });
-	latest("edit");
-	assert.deepEqual(plain(chat.render(100)), [
-		"▾ Edited folder · Read config.ts · notes.md",
-		" └ Read config.ts",
-	]);
-});
-
-test("a batch of generic commands never opens a tree", () => {
-	const { chat, tool, latest } = fixture("regular", "tree");
+test("generic commands collapse to a count", () => {
+	const { chat, tool } = fixture();
 	tool("bash", { command: "printf 'one'" }, undefined, false, 0, "a");
 	tool("bash", { command: "printf 'two'" }, undefined, false, 0, "b");
-	latest("b");
 	assert.deepEqual(plain(chat.render(80)), ["▸ 2 commands"]);
 });
 
-test("a small live tree uses four rows at most and never exposes commands or URLs", () => {
-	const { chat, tool, latest } = fixture("regular", "tree");
-	const calls = [
-		...Array.from({ length: 5 }, (_, i) => ({ name: "read", status: "ok", args: JSON.stringify({ path: `file-${i}.ts` }) })),
-		{ name: "web_search", status: "ok", args: '{"query":"secret query"}' },
-		{ name: "web_fetch", status: "ok", args: '{"url":"https://example.test/secret"}' },
-		{ name: "bash", status: "ok", args: '{"command":"shell_secret()"}' },
-		{ name: "bash", status: "error", args: '{"command":"bun test private-file"}' },
-	];
-	tool("codemode", { code: "script_secret()" }, { calls });
-	latest("codemode");
-	assert.deepEqual(plain(chat.render(120)).slice(1), [" ├ 3 earlier actions", " ├ Read file-3.ts", " ├ Read file-4.ts", " └ bun test · failed"]);
-	for (const width of [1, 8, 14, 30]) {
-		const lines = chat.render(width);
-		assert.equal(lines.length, 5);
-		assert.ok(lines.every((line) => visibleWidth(line) <= width));
-	}
-	assert.match(plain(chat.render(14)).at(-1), /failed/);
-	latest(undefined);
-	assert.equal(chat.render(80).length, 1);
-});
-
-test("summary is default, and opt-in tree adds only useful details", async () => {
+test("the extension follows Ctrl+O without registering commands", async () => {
 	const chat = new Container();
 	const document = new Container();
 	for (const child of [new Container(), new Container(), chat]) document.addChild(child);
 	const tui = { mode: "regular", children: [document], requestRender() {} };
 	const hooks = {};
-	let command, widget;
-	const notices = [];
+	let expanded = false, widget;
 	const ctx = { mode: "tui", hasUI: true, ui: {
 		setWidget(_name, factory) {
 			widget?.dispose?.();
 			widget = factory?.(tui, theme);
 		},
-		getToolsExpanded() { return false; },
-		notify(message) { notices.push(message); },
+		getToolsExpanded() { return expanded; },
 	} };
-	extension({ registerCommand(_name, registration) { command = registration.handler; }, on(name, handler) { hooks[name] = handler; } });
+	extension({ on(name, handler) { hooks[name] = handler; } });
 	await hooks.session_start({}, ctx);
 	chat.addChild(new ToolExecutionComponent("read", "root", { path: "current.ts" }, { outputPad: 0 }, undefined, tui, "/project"));
-	await hooks.tool_execution_start({ toolCallId: "root", toolName: "read", parentToolCallId: "codemode" }, ctx);
 	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts…"]);
-	await hooks.tool_execution_start({ toolCallId: "root", toolName: "read" }, ctx);
 	const second = new ToolExecutionComponent("read", "second", { path: "other.ts" }, { outputPad: 0 }, undefined, tui, "/project");
 	second.updateResult({ content: resultText("Native preview") });
 	chat.addChild(second);
@@ -380,16 +302,9 @@ test("summary is default, and opt-in tree adds only useful details", async () =>
 	third.updateResult({ content: resultText("Native preview") });
 	chat.addChild(third);
 	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts… · 2 reads"]);
-	await command("tree", ctx);
-	assert.deepEqual(plain(chat.render(80)), ["▾ Reading current.ts… · 2 reads", " ├ Read other.ts", " └ Read third.ts"]);
-	await command("", ctx);
-	assert.doesNotMatch(plain(chat.render(80)).join("\n"), /▾/);
-	await command("", ctx);
-	assert.deepEqual(notices, ["Tool summaries: tree", "Tool summaries: off", "Tool summaries: tree"]);
-	assert.equal(chat.render(80).length, 3);
-	await hooks.message_start({ message: { role: "assistant" } }, ctx);
-	assert.equal(chat.render(80).length, 3);
-	await hooks.message_start({ message: { role: "user" } }, ctx);
+	expanded = true;
+	assert.match(plain(chat.render(80)).join("\n"), /Native preview/);
+	expanded = false;
 	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts… · 2 reads"]);
 	await hooks.session_shutdown({}, ctx);
 	assert.equal(widget, undefined);
@@ -423,16 +338,16 @@ test("leaves an already customized transcript alone", () => {
 	for (const child of [new Container(), new Container(), chat]) document.addChild(child);
 	const render = chat.render = () => ["original"];
 	const mouse = chat.handleMouse = () => ({ handled: true });
-	const dispose = attachToolSummaries({ children: [document] }, theme, () => ({ view: "summary", expanded: false }));
+	const dispose = attachToolSummaries({ children: [document] }, theme, () => false);
 	assert.equal(dispose, undefined);
 	assert.equal(chat.render, render);
 	assert.equal(chat.handleMouse, mouse);
 });
 
 test("fails open on an unfamiliar layout and only attaches from the UI hook", async () => {
-	assert.equal(attachToolSummaries({ children: [new Text("unrelated", 0, 0)] }, theme, () => ({ view: "tree", expanded: false })), undefined);
+	assert.equal(attachToolSummaries({ children: [new Text("unrelated", 0, 0)] }, theme, () => false), undefined);
 	const hooks = {};
-	extension({ registerCommand() {}, on(event, handler) { hooks[event] = handler; } });
+	extension({ on(event, handler) { hooks[event] = handler; } });
 	let installed = false;
 	const ui = { setWidget(_key, setup, options) { installed = true; assert.equal(options.placement, "belowEditor"); assert.equal(typeof setup, "function"); } };
 	await hooks.session_start({}, { mode: "print", hasUI: false, ui });

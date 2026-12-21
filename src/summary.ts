@@ -15,7 +15,6 @@ const CATEGORIES = {
 } as const satisfies Record<Kind, readonly [string, string]>;
 type Tone = "error" | "warning" | "muted";
 export type Summary = { text: string; color: Tone; note: string; noteColor: Tone };
-type Headline = Summary & { labels: string[] };
 
 const ORDER: Kind[] = ["read", "find", "list", "search", "research", "fetch", "subagent", "command", "other"];
 const ROUTINE = new Set<Kind>(["read", "find", "list", "command", "other"]);
@@ -30,33 +29,18 @@ const RUNNING: Record<Kind, string> = {
 	subagent: "Waiting for a subagent", other: "Running a tool",
 };
 
-function describeAction(action: Action): { text: string; tone: Tone; note?: string } {
-	const { kind, status, target, results, test } = action;
-	const [verb, noun] = CATEGORIES[kind];
-	if (status === "error" || status === "cancelled") {
-		return {
-			text: (target && kind === "command" ? target : `${noun.charAt(0).toUpperCase()}${noun.slice(1)}${target ? ` ${target}` : ""}`),
-			tone: status === "error" ? "error" : "muted",
-			note: status === "error" ? "failed" : "cancelled",
-		};
-	}
-	const running = status === "running";
-	const label = target && kind === "command" ? (running ? "Running" : "Ran") : running ? RUNNING[kind] : kind === "read" && !target ? "Read a file" : verb;
-	return {
-		text: `${label}${target ? ` ${target}` : ""}${running ? "…" : ""}`,
-		tone: running ? "warning" : "muted",
-		note: !running && test ? "passed" : !running && results !== undefined ? countLabel(results, "result") : undefined,
-	};
+function progressLabel({ kind, target }: Action): string {
+	return `${kind === "command" ? "Running" : RUNNING[kind]} ${target}…`;
 }
 
 type Bucket = { first: Action; count: number; last: number };
 
 function completedLabel({ first, count }: Bucket): string {
-	const { kind, target } = first;
+	const { kind, target, results } = first;
 	if (count === 1) {
-		// Only the whole batch can claim that tests passed.
-		const { text, note } = describeAction(first.test ? { ...first, test: false } : first);
-		return note ? `${text} · ${note}` : text;
+		const verb = kind === "command" && target ? "Ran" : kind === "read" && !target ? "Read a file" : CATEGORIES[kind][0];
+		const text = target ? `${verb} ${target}` : verb;
+		return results === undefined ? text : `${text} · ${countLabel(results, "result")}`;
 	}
 	if (kind === "fetch") return `${countLabel(count, "page")} fetched`;
 	const label = countLabel(count, CATEGORIES[kind][1]);
@@ -96,7 +80,7 @@ function completedParts(actions: Action[]): string[] {
 	return parts;
 }
 
-export function summarize(actions: Action[]): Headline {
+export function summarize(actions: Action[]): Summary {
 	const parts = completedParts(actions);
 	const failed = actions.filter(a => a.status === "error");
 	const running = actions.filter(a => a.status === "running");
@@ -115,31 +99,14 @@ export function summarize(actions: Action[]): Headline {
 	if (warnings) notes.push(countLabel(warnings, "warning"));
 	if (running.length) {
 		const pending = running.find(a => a.target);
-		const progress = pending ? describeAction(pending).text : "Working…";
+		const progress = pending ? progressLabel(pending) : "Working…";
 		if (lead) parts.push(progress);
 		else parts.unshift(progress);
 	}
-	const labels = parts.slice(0, 3);
 	return {
-		labels,
-		text: labels.join(" · "),
+		text: parts.slice(0, 3).join(" · "),
 		color: lead ? "error" : running.length ? "warning" : "muted",
 		note: notes.join(" · "),
 		noteColor: failed.length ? "error" : warnings ? "warning" : "muted",
 	};
-}
-
-export function usefulBranches(actions: Action[], summary: Headline): ReturnType<typeof describeAction>[] {
-	// A path may itself contain " · ". Compare whole labels, not substrings.
-	const seen = new Set(summary.labels);
-	const visible = actions.filter((action) => !action.groupOnly);
-	return visible.flatMap((action) => {
-		if (!action.target && action.results === undefined) return [];
-		if (visible.length === 1 && action.status === "error") return [];
-		const detail = describeAction(action);
-		const line = detail.note ? `${detail.text} · ${detail.note}` : detail.text;
-		if (seen.has(line)) return [];
-		seen.add(line);
-		return [detail];
-	});
 }

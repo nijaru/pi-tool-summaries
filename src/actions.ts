@@ -7,7 +7,7 @@ const TEMP_PREFIX = `${tmpdir()}/`;
 
 export type Kind = "read" | "edit" | "write" | "command" | "find" | "list" | "search" | "fetch" | "research" | "subagent" | "other";
 type Status = "running" | "ok" | "error" | "cancelled";
-export type Action = { kind: Kind; status: Status; target?: string; results?: number; warnings?: number; test?: boolean; groupOnly?: boolean };
+export type Action = { kind: Kind; status: Status; target?: string; results?: number; warnings?: number; test?: boolean };
 
 const KINDS = new Map<string, Kind>([
 	["read", "read"], ["edit", "edit"], ["write", "write"], ["bash", "command"],
@@ -90,12 +90,10 @@ export function toolActions(row: ToolRow): Action[] {
 		const args = usesPath(kind) || kind === "command" ? nestedArgs(call.args) : undefined;
 		nested.push(simpleAction(kind, callStatus, args, cwd));
 	}
-	// A wrapper error can be a failed child bubbling out. Don't count the same failure twice.
-	if (nested.length === 0 || status === "error" && !nested.some((action) => action.status === "error")) {
+	// Keep activity live between calls without counting a child failure twice.
+	const showWrapper = (status === "error" || status === "running") && !nested.some(action => action.status === status);
+	if (nested.length === 0 || showWrapper) {
 		nested.push({ kind: "other", status });
-	} else if (status === "running" && !nested.some((action) => action.status === "running")) {
-		// Keep the header live between nested calls, without a fictitious child row.
-		nested.push({ kind: "other", status, groupOnly: true });
 	}
 	return nested;
 }

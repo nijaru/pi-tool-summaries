@@ -3,20 +3,21 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
-import { AgentSessionRuntime, createAgentSessionFromServices, createAgentSessionServices, InteractiveMode, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { AgentSessionRuntime, createAgentSessionFromServices, createAgentSessionServices, InteractiveMode, SessionManager, SettingsManager, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
+import { Text, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import extension from "../src/index.ts";
 
 // Exercise Pi's actual document layout, widget lifecycle and restored tool rows.
 // Only the terminal device is synthetic; no interactive input or provider calls.
-for (const tree of [false, true]) for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} (tree=${tree}) folds history and follows live activity and Ctrl+O`, async () => {
+for (const preference of [undefined, "summary", "tree"]) for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} (${preference ?? "default"}) folds history and follows live activity and Ctrl+O`, async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-tool-summaries-"));
 	const previous = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, PI_OFFLINE: process.env.PI_OFFLINE };
 	process.env.PI_CODING_AGENT_DIR = dir;
 	process.env.PI_OFFLINE = "1";
 	let runtime, mode;
 	try {
-		const settingsManager = SettingsManager.inMemory({ toolSummaries: { tree }, quietStartup: true, radiusIntroShown: true });
+		const tree = preference !== "summary";
+		const settingsManager = SettingsManager.inMemory({ toolSummaries: preference && { mode: preference }, quietStartup: true, radiusIntroShown: true });
 		const services = await createAgentSessionServices({
 			cwd: dir, agentDir: dir, settingsManager,
 			resourceLoaderOptions: {
@@ -70,6 +71,7 @@ for (const tree of [false, true]) for (const tuiMode of ["regular", "fullscreen"
 		await session.extensionRunner.emit({ type: "message_start", message: { role: "user", content: "Next", timestamp } });
 		assert.doesNotMatch(transcript(), /dependency.ts/);
 		assert.match(transcript(), /▸ Read example.ts/);
+		if (!preference) await exerciseLiveTree(mode, terminal, session, dir, tuiMode);
 		await runtime.dispose();
 		runtime = undefined;
 		assert.equal(Object.hasOwn(mode.chatContainer, "render"), false);
@@ -83,3 +85,45 @@ for (const tree of [false, true]) for (const tuiMode of ["regular", "fullscreen"
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+async function exerciseLiveTree(mode, terminal, session, dir, tuiMode) {
+	const chat = mode.chatContainer;
+	const ui = mode.renderer;
+	for (let i = 0; i < 150; i++) {
+		chat.addChild(new Text(`History ${i}`, 0, 0));
+		const read = new ToolExecutionComponent("read", `read-old-${i}`, { path: `old-${i}.ts` }, {}, undefined, ui, dir);
+		read.updateResult({ content: [] });
+		chat.addChild(read);
+	}
+	chat.addChild(new Text("Live batch", 0, 0));
+	const live = new ToolExecutionComponent("codemode", "stream", {}, {}, undefined, ui, dir);
+	chat.addChild(live);
+	await session.extensionRunner.emit({ type: "tool_execution_start", toolCallId: "stream", toolName: "codemode", args: {} });
+	const screen = () => stripTerminalSequences(ui.getScreenLines().join("\n"));
+	for (const [i, width] of [100, 100, 100, 32, 31, 80, 100].entries()) {
+		terminal.columns = width;
+		const calls = Array.from({ length: i + 2 }, (_, j) => ({
+			name: "read", status: "ok", args: JSON.stringify({ path: `live-測試-${j}.ts` }),
+		}));
+		live.updateResult({ content: [], details: { calls } }, true);
+		ui.renderNow();
+		const lines = chat.render(width);
+		assert.ok(lines.every(line => visibleWidth(line) <= width));
+		assert.equal(lines.filter(line => line.includes("▾")).length, width >= 32 ? 1 : 0);
+		if (tuiMode === "fullscreen") {
+			if (i === 0) {
+				ui.scrollToTop();
+				ui.renderNow();
+			}
+			if (i < 3) {
+				assert.match(screen(), /Read example.ts/);
+				assert.doesNotMatch(screen(), /live-測試/);
+			}
+			if (i === 2) {
+				ui.scrollToBottom();
+				ui.renderNow();
+			}
+			if (i >= 2) assert.equal(screen().includes(`live-測試-${i + 1}.ts`), width >= 32);
+		}
+	}
+}

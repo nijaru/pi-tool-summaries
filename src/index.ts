@@ -9,7 +9,8 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
-		const tree = record(record(pi.getSettings?.())?.toolSummaries)?.tree === true;
+		const mode = record(record(pi.getSettings?.())?.toolSummaries)?.mode;
+		const tree = mode === undefined || mode === "tree";
 		// Below the editor: an empty widget here adds no padding to the dock.
 		ctx.ui.setWidget(WIDGET, (tui, theme) => {
 			let latestCallId: string | undefined;

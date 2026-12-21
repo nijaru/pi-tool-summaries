@@ -342,7 +342,7 @@ test("the extension follows Ctrl+O without registering commands", async () => {
 		},
 		getToolsExpanded() { return expanded; },
 	} };
-	extension({ on(name, handler) { hooks[name] = handler; } });
+	extension({ getSettings: () => ({ toolSummaries: { mode: "summary" } }), on(name, handler) { hooks[name] = handler; } });
 	await hooks.session_start({}, ctx);
 	chat.addChild(new ToolExecutionComponent("read", "root", { path: "current.ts" }, { outputPad: 0 }, undefined, tui, "/project"));
 	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts…"]);

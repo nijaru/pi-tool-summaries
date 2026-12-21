@@ -1,6 +1,6 @@
 # pi-tool-summaries
 
-See what Pi is doing without scrolling through scripts, arguments, and logs. Each tool batch gets one line with useful targets and outcomes.
+See what Pi is doing without scrolling through scripts, arguments, and logs. Each batch gets a one-line summary. The latest batch can also show up to four rows of detail.
 
 ```text
 ▸ Running bun test… · Edited src/worker.ts
@@ -21,22 +21,14 @@ From a local checkout, try it with `pi -e .`.
 
 ## Use
 
-Use Pi’s built-in **Ctrl+O** toggle. Collapsed, each batch takes one line, even while tools run. Expanded, Pi shows its original tool calls, diffs, and output. Press **Ctrl+O** again to return to summaries.
+Use Pi’s built-in **Ctrl+O** toggle. Collapsed, Pi shows summaries and a live tree for the latest batch. Expanded, Pi shows its original tool calls, diffs, and output. Press **Ctrl+O** again to return to summaries.
 
 - Assistant messages and user decisions remain visible. `ask_user_question` shows the question and answer when the tool provides structured answers.
 - Search queries, URLs, and Codemode source stay behind expansion. When Pi records nested calls, their actions count toward the group.
 
 Tested with Pi 1.10.0 in regular and fullscreen modes. The extension uses Pi’s internal transcript layout and leaves unfamiliar layouts alone. It only changes the display, not tools, saved sessions, or model context. Legacy `pi-tps` timing rows are hidden; saved timing and the footer are unaffected.
 
-### Optional live tree
-
-For more detail on the latest batch, add this setting to `~/.pi/agent/settings.json` or the project's `.pi/settings.json` and restart Pi:
-
-```json
-{
-  "toolSummaries": { "tree": true }
-}
-```
+### Live tree (default)
 
 ```text
 ▾ Edited src/parser.ts · Tests passed
@@ -44,7 +36,19 @@ For more detail on the latest batch, add this setting to `~/.pi/agent/settings.j
  └ Ran bun test · passed
 ```
 
-The tree adds up to four rows for details missing from the headline. It stays open through the reply and folds on the next batch, question, or user message. Restored history and terminals narrower than 32 columns use one-line summaries. Omit the setting or use `false` for summaries only. **Ctrl+O** works the same either way.
+The tree adds up to four rows for details missing from the headline. It stays open through the reply and folds on the next batch, question, or user message. Restored history and terminals narrower than 32 columns use one-line summaries. **Ctrl+O** works the same in both modes.
+
+### Summaries only
+
+For one line per batch even while tools run, add this to `~/.pi/agent/settings.json` or the project's `.pi/settings.json` and restart Pi:
+
+```json
+{
+  "toolSummaries": { "mode": "summary" }
+}
+```
+
+Set `mode` to `"tree"` or remove the setting to restore the live tree.
 
 ## Development
 

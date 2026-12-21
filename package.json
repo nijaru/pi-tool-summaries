@@ -1,7 +1,7 @@
 {
   "name": "@nijaru/pi-tool-summaries",
   "version": "0.0.3",
-  "description": "One-line summaries for tool activity in Pi's transcript.",
+  "description": "Collapse Pi tool calls into one-line summaries with a live tree for the latest batch.",
   "type": "module",
   "license": "MIT",
   "author": "Nick Russo",

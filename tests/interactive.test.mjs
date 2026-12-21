@@ -9,14 +9,14 @@ import extension from "../src/index.ts";
 
 // Exercise Pi's actual document layout, widget lifecycle and restored tool rows.
 // Only the terminal device is synthetic; no interactive input or provider calls.
-for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} folds restored tools and restores native details`, async () => {
+for (const tree of [false, true]) for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} (tree=${tree}) folds history and follows live activity and Ctrl+O`, async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-tool-summaries-"));
 	const previous = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, PI_OFFLINE: process.env.PI_OFFLINE };
 	process.env.PI_CODING_AGENT_DIR = dir;
 	process.env.PI_OFFLINE = "1";
 	let runtime, mode;
 	try {
-		const settingsManager = SettingsManager.inMemory({ quietStartup: true, radiusIntroShown: true });
+		const settingsManager = SettingsManager.inMemory({ toolSummaries: { tree }, quietStartup: true, radiusIntroShown: true });
 		const services = await createAgentSessionServices({
 			cwd: dir, agentDir: dir, settingsManager,
 			resourceLoaderOptions: {
@@ -37,6 +37,7 @@ for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} folds resto
 			content: [{ type: "toolCall", id: "code-1", name: "codemode", arguments: { code: "private_script()" } }], stopReason: "toolUse" });
 		sessionManager.appendMessage({ role: "toolResult", toolCallId: "code-1", toolName: "codemode", timestamp,
 			content: [{ type: "text", text: "original script output" }], isError: false, details: { calls: [
+				{ name: "read", status: "ok", args: '{"path":"dependency.ts"}' },
 				{ name: "bash", status: "ok", args: '{"command":"bun test"}' },
 				{ name: "edit", status: "ok", args: '{"path":"example.ts"}' },
 				{ name: "bash", status: "error", args: '{"command":"bun test private.test.ts"}' },
@@ -54,10 +55,20 @@ for (const tuiMode of ["regular", "fullscreen"]) test(`Pi ${tuiMode} folds resto
 		assert.match(transcript(), /▸ Read example.ts/);
 		assert.match(transcript(), /▸ Edited example.ts · bun test failed/);
 		assert.doesNotMatch(transcript(), /original tool output|private|Tests passed|original script output/);
+		assert.doesNotMatch(transcript(), /dependency.ts/);
+		// Replay a live event against a known row to exercise Pi's real tool IDs.
+		const start = { type: "tool_execution_start", toolCallId: "code-1", toolName: "codemode", args: {} };
+		await session.extensionRunner.emit(start);
+		assert.equal(transcript().includes("Read dependency.ts"), tree);
+		await session.extensionRunner.emit({ ...start, parentToolCallId: "code-1", toolCallId: "inner" });
+		assert.equal(transcript().includes("Read dependency.ts"), tree);
 		mode.setToolsExpanded(true);
 		assert.match(transcript(), /original tool output/);
 		assert.match(transcript(), /original script output/);
 		mode.setToolsExpanded(false);
+		assert.equal(transcript().includes("Read dependency.ts"), tree);
+		await session.extensionRunner.emit({ type: "message_start", message: { role: "user", content: "Next", timestamp } });
+		assert.doesNotMatch(transcript(), /dependency.ts/);
 		assert.match(transcript(), /▸ Read example.ts/);
 		await runtime.dispose();
 		runtime = undefined;

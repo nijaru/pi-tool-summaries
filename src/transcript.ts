@@ -29,9 +29,9 @@ function createProjection(theme: Theme) {
 		return cached.card;
 	}
 
-	return (children: Component[], width: number) => {
+	return (children: Component[], width: number, latestCallId?: string) => {
 		const projected: Component[] = [];
-		for (const item of batches(children)) {
+		for (const item of batches(children, latestCallId)) {
 			if (item.kind === "native") {
 				projected.push(item.child);
 			} else if (item.kind === "question") {
@@ -47,7 +47,7 @@ function createProjection(theme: Theme) {
 	};
 }
 
-export function attachToolSummaries(tui: TUI, theme: Theme, isExpanded: () => boolean): (() => void) | undefined {
+export function attachToolSummaries(tui: TUI, theme: Theme, isExpanded: () => boolean, latestCallId?: () => string | undefined): (() => void) | undefined {
 	const chat = findTranscript(tui);
 	if (!chat) return;
 	const nativeRender = chat.render;
@@ -61,7 +61,7 @@ export function attachToolSummaries(tui: TUI, theme: Theme, isExpanded: () => bo
 		const showDetails = isExpanded();
 		useProjection = !showDetails || children.length !== chat.children.length;
 		if (!useProjection) return nativeRender.call(chat, width);
-		projection.children = showDetails ? children : project(children, width);
+		projection.children = showDetails ? children : project(children, width, latestCallId?.());
 		return projection.render(width);
 	};
 	const mouse: Container["handleMouse"] = (event) => useProjection

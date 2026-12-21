@@ -16,10 +16,12 @@ function fixture(mode = "regular") {
 	for (const child of [new Container(), new Container(), chat]) document.addChild(child);
 	let expanded = false;
 	const tui = { mode, children: [document], requestRender() {} };
-	const cleanup = attachToolSummaries(tui, theme, () => expanded);
+	let latestCallId;
+	const cleanup = attachToolSummaries(tui, theme, () => expanded, () => latestCallId);
 	assert.ok(cleanup);
 	return {
 		chat, tui, cleanup,
+		latest(id) { latestCallId = id; },
 		tool(name, args, details, error = false, outputPad = 0, id = name) {
 			const component = new ToolExecutionComponent(name, id, args, { showImages: false, outputPad }, undefined, tui, "/project");
 			chat.addChild(component);
@@ -257,6 +259,34 @@ test("fullscreen uses Pi's expansion state in both directions", () => {
 	assert.deepEqual(plain(chat.render(80)), ["▸ 2 reads"]);
 });
 
+test("regular mode keeps the latest batch open through notices and prose, then moves to the next batch", () => {
+	const { chat, tool, latest } = fixture();
+	tool("read", { path: "history.ts" }, undefined, false, 0, "history");
+	chat.addChild(new UserMessageComponent("Run a check."));
+	const code = tool("codemode", { code: "script_secret()" }, "running", false, 0, "current");
+	latest("current");
+	code.updateResult({ content: resultText("raw output"), details: { calls: [
+		{ name: "read", status: "ok", args: '{"path":"/project/src/worker.ts"}' },
+		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts","oldText":"payload"}' },
+		{ name: "bash", status: "running", args: '{"command":"bun test"}' },
+	] } }, true);
+	assert.deepEqual(plain(chat.render(120)).slice(-2), ["▾ Running bun test… · Edited src/worker.ts", " └ Read src/worker.ts"]);
+	assert.equal(plain(chat.render(120))[0], "▸ Read history.ts");
+	code.updateResult({ content: resultText("raw output"), details: { calls: [
+		{ name: "edit", status: "ok", args: '{"path":"src/worker.ts"}' },
+		{ name: "bash", status: "ok", args: '{"command":"bun test"}' },
+	] } });
+	assert.deepEqual(plain(chat.render(120)).slice(-2), ["▾ Edited src/worker.ts · Tests passed", " └ Ran bun test · passed"]);
+	chat.addChild(new Text("Provider notice", 0, 0));
+	chat.addChild(assistant([{ type: "text", text: "All done." }], true, "stop"));
+	assert.ok(plain(chat.render(120)).includes(" └ Ran bun test · passed"));
+	tool("read", { path: "next.ts" }, "running", false, 0, "next");
+	latest("next");
+	const lines = plain(chat.render(120));
+	assert.ok(lines.includes("▸ Edited src/worker.ts · Tests passed"));
+	assert.equal(lines.at(-1), "▸ Reading next.ts…");
+});
+
 test("a single read recovers a complete path from bounded args without inventing a filename", () => {
 	const { chat, tool } = fixture();
 	const code = tool("codemode", { code: "secret" }, { calls: [
@@ -274,6 +304,28 @@ test("generic commands collapse to a count", () => {
 	tool("bash", { command: "printf 'one'" }, undefined, false, 0, "a");
 	tool("bash", { command: "printf 'two'" }, undefined, false, 0, "b");
 	assert.deepEqual(plain(chat.render(80)), ["▸ 2 commands"]);
+});
+
+test("a small live tree uses four rows at most and never exposes commands or URLs", () => {
+	const { chat, tool, latest } = fixture();
+	const calls = [
+		...Array.from({ length: 5 }, (_, i) => ({ name: "read", status: "ok", args: JSON.stringify({ path: `file-${i}.ts` }) })),
+		{ name: "web_search", status: "ok", args: '{"query":"secret query"}' },
+		{ name: "web_fetch", status: "ok", args: '{"url":"https://example.test/secret"}' },
+		{ name: "bash", status: "ok", args: '{"command":"shell_secret()"}' },
+		{ name: "bash", status: "error", args: '{"command":"bun test private-file"}' },
+	];
+	tool("codemode", { code: "script_secret()" }, { calls });
+	latest("codemode");
+	assert.deepEqual(plain(chat.render(120)).slice(1), [" ├ 3 earlier actions", " ├ Read file-3.ts", " ├ Read file-4.ts", " └ bun test · failed"]);
+	for (const width of [1, 8, 14, 31, 32, 40]) {
+		const lines = chat.render(width);
+		assert.equal(lines.length, width < 32 ? 1 : 5);
+		assert.ok(lines.every((line) => visibleWidth(line) <= width));
+	}
+	assert.match(plain(chat.render(14)).at(-1), /failed/);
+	latest(undefined);
+	assert.equal(chat.render(80).length, 1);
 });
 
 test("the extension follows Ctrl+O without registering commands", async () => {
@@ -301,6 +353,7 @@ test("the extension follows Ctrl+O without registering commands", async () => {
 	const third = new ToolExecutionComponent("read", "third", { path: "third.ts" }, { outputPad: 0 }, undefined, tui, "/project");
 	third.updateResult({ content: resultText("Native preview") });
 	chat.addChild(third);
+	await hooks.tool_execution_start({ toolCallId: "third", toolName: "read" }, ctx);
 	assert.deepEqual(plain(chat.render(80)), ["▸ Reading current.ts… · 2 reads"]);
 	expanded = true;
 	assert.match(plain(chat.render(80)).join("\n"), /Native preview/);

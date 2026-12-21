@@ -4,6 +4,7 @@ import { Container, type Component, type TUI } from "@earendil-works/pi-tui";
 // Pi display fields, not the model-visible transcript. Keep private-field access here.
 export interface ToolRow {
 	toolName: string;
+	toolCallId?: string;
 	args: unknown;
 	cwd?: string;
 	outputPad?: number;

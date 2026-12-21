@@ -28,6 +28,24 @@ Use Pi’s built-in **Ctrl+O** toggle. Collapsed, each batch takes one line, eve
 
 Tested with Pi 1.10.0 in regular and fullscreen modes. The extension uses Pi’s internal transcript layout and leaves unfamiliar layouts alone. It only changes the display, not tools, saved sessions, or model context. Legacy `pi-tps` timing rows are hidden; saved timing and the footer are unaffected.
 
+### Optional live tree
+
+For more detail on the latest batch, add this setting to `~/.pi/agent/settings.json` or the project's `.pi/settings.json` and restart Pi:
+
+```json
+{
+  "toolSummaries": { "tree": true }
+}
+```
+
+```text
+▾ Edited src/parser.ts · Tests passed
+ ├ Read src/parser.ts
+ └ Ran bun test · passed
+```
+
+The tree adds up to four rows for details missing from the headline. It stays open through the reply and folds on the next batch, question, or user message. Restored history and terminals narrower than 32 columns use one-line summaries. Omit the setting or use `false` for summaries only. **Ctrl+O** works the same either way.
+
 ## Development
 
 ```sh
